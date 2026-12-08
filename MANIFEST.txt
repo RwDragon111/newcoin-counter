@@ -1,0 +1,19 @@
+.gitignore — исключения для локальных данных, фотографий и секретов
+MANIFEST.txt — описание содержимого архива
+README.md — установка, работа кассира, калибровка, Google Sheets и приёмка
+requirements.txt — основные зависимости Python
+requirements-sheets.txt — необязательные зависимости Google
+start-windows.cmd — обычный запуск кассы под Windows
+newcoin/__init__.py — пакет приложения
+newcoin/__main__.py — точки входа GUI, анализ, замер, экспорт и синхронизация
+newcoin/camera.py — фоновые свежие кадры камеры
+newcoin/io.py — загрузка фотографий, сохранение разметки
+newcoin/ledger.py — SQLite, торговые дома, квитанции, сторно и CSV
+newcoin/sync.py — очередь и клиент Google Sheets
+newcoin/ui.py — настольный интерфейс кассира и калибровки
+newcoin/vision.py — калибровка поля и распознавание
+sheets/summary.gs — шаблон общей сводки Google Sheets
+tests/__init__.py — пакет тестов
+tests/test_station.py — операции кассы, CLI, интерфейс и заглушка Sheets
+tests/test_summary.js — проверки сводки
+tests/test_vision.py — синтетические проверки распознавания

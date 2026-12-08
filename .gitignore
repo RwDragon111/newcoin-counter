@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3*
+*.npz
+*.png
+*.jpg
+*.jpeg
+*.zip
+*.sender-lock
+.env*
+*credentials*.json
+*key*.json
+*token*.json
+operations.csv
+denominations.csv
+houses.csv
