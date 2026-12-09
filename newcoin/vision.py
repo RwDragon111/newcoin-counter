@@ -69,6 +69,8 @@ class _Object:
     circularity: float
     elongation: float
     contrast: float
+    brightness_delta: float
+    edge_strength: float
 
 
 def _validate_image(image: np.ndarray) -> None:
@@ -83,6 +85,8 @@ def _validate_image(image: np.ndarray) -> None:
 
 
 class VisionModel:
+    measure_row_edges = False
+
     def __init__(
         self,
         frame_shape: tuple[int, int],
@@ -193,10 +197,18 @@ class VisionModel:
         mask = cv2.inRange(contrast, LOW_CONTRAST, 255)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        if self.measure_row_edges:
+            gray = cv2.cvtColor(blurred, cv2.COLOR_BGR2GRAY)
+            signed = gray.astype(np.int16) - cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
+            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0)
+            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1)
+            gradient = np.maximum(np.abs(gx), np.abs(gy))
         issues = []
         if cv2.countNonZero(mask) > 0.39 * mask.size:
             issues.append("Занято слишком много поля. Разложите монеты свободнее или разделите партию.")
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if len(contours) > 1500:
+            return [], ["Слишком много контуров. Уберите узорчатый фон и разделите партию."]
         objects = []
         for contour in contours:
             pixel_area = cv2.contourArea(contour)
@@ -210,6 +222,12 @@ class VisionModel:
             local_mask = np.zeros((height, width), dtype=np.uint8)
             cv2.drawContours(local_mask, [contour - np.array([x, y], np.int32)], 0, 255, cv2.FILLED)
             local_contrast = contrast[y:y + height, x:x + width][local_mask != 0]
+            contrast_median = float(np.median(local_contrast))
+            brightness_delta = edge_strength = 0.0
+            if self.measure_row_edges:
+                border = contour[:, 0, :]
+                brightness_delta = np.median(signed[y:y + height, x:x + width][local_mask != 0])
+                edge_strength = np.median(gradient[border[:, 1], border[:, 0]]) / max(1, 4 * contrast_median)
             objects.append(_Object(
                 contour,
                 pixel_area * self._pixel_area,
@@ -218,7 +236,9 @@ class VisionModel:
                 pixel_area / hull_area,
                 4 * pi * pixel_area / perimeter**2,
                 long / max(short, 1),
-                float(np.percentile(local_contrast, 50)),
+                contrast_median,
+                float(brightness_delta),
+                float(edge_strength),
             ))
         return sorted(objects, key=lambda obj: (obj.center[1], obj.center[0])), issues
 

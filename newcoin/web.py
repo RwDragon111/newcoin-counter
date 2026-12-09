@@ -24,6 +24,7 @@ import numpy as np
 from .__main__ import data_directory, report
 from .ledger import DENOMS, Ledger, export_csv, identifier, signed_counts, total
 from .sync import GoogleSheets, sync_once
+from .row import RowModel
 from .vision import VisionModel
 
 STATIC = Path(__file__).with_name("static")
@@ -49,15 +50,27 @@ def picture(payload):
     return frame
 
 
+def annotation(frame):
+    success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if not success:
+        raise ValueError("Ошибка подготовки разметки.")
+    return "data:image/jpeg;base64," + base64.b64encode(encoded).decode("ascii")
+
+
 class Station:
     def __init__(self, directory):
         self.ledger = Ledger(Path(directory) / "journal.sqlite3")
-        self.profile = Path(directory) / "calibration.npz"
+        self.manual_path = Path(directory) / "calibration.npz"
+        self.row_path = Path(directory) / "calibration-row.npz"
+        self.proposal = None
+        self.profile = max((path for path in (self.manual_path, self.row_path) if path.exists()),
+                           key=lambda path: path.stat().st_mtime_ns, default=self.manual_path)
         self.model = None
         self.profile_error = ""
         if self.profile.exists():
             try:
-                self.model = VisionModel.load(self.profile)
+                loader = RowModel if self.profile == self.row_path else VisionModel
+                self.model = loader.load(self.profile)
             except (ValueError, OSError) as exc:
                 self.profile_error = str(exc)
         self.revision = self.profile_hash()
@@ -88,7 +101,8 @@ class Station:
     def state(self):
         with self.lock:
             model = self.model
-            profile = ({"calibrated": model.calibrated, "summary": model.calibration_summary()}
+            profile = ({"calibrated": model.calibrated, "summary": model.calibration_summary(),
+                        "mode": "row" if isinstance(model, RowModel) else "manual"}
                        if model else None)
         entries = [{**entry, "total": total(signed_counts(entry))}
                    for entry in reversed(self.ledger.entries())]
@@ -102,23 +116,39 @@ class Station:
         if action == "reverse":
             key, created = self.ledger.reverse(p["entry_id"], p["operator"], p["note"])
             return {"entry_id": key, "created": created}
-        if action not in {"analyze", "field", "sample", "confirm"}:
+        if action not in {"analyze", "field", "sample", "confirm", "row-preview", "row-save"}:
             raise ValueError("Неизвестная операция.")
         if not self.lock.acquire(blocking=False):
             raise BlockingIOError("Касса обрабатывает предыдущий запрос. Повторите после завершения.")
         try:
             if action == "confirm":
                 return self.confirm(p)
+            if action == "row-save":
+                if not self.proposal or p["token"] != self.proposal[0]:
+                    raise ValueError("Предпросмотр устарел. Снимите и проверьте весь ряд ещё раз.")
+                return self.save_profile(self.proposal[1], self.row_path)
+            if action == "row-preview":
+                self.proposal = None
+                previous = None
+                if p.get("flip") is True:
+                    if not isinstance(self.model, RowModel):
+                        raise ValueError("Сначала сохраните первый ряд.")
+                    previous = self.model
+                candidate, marked = RowModel.propose(picture(p["image"]), previous)
+                token = secrets.token_urlsafe(24)
+                reply = {"token": token, "annotation": annotation(marked)}
+                self.proposal = token, candidate
+                return reply
             if action != "field" and self.model is None:
                 raise ValueError("Сначала сохраните калибровку пустого поля.")
             frame = picture(p["image"])
             if action == "analyze":
                 result = self.model.analyze(frame)
                 reply = report(result)
-                success, encoded = cv2.imencode(".jpg", result.annotated, [cv2.IMWRITE_JPEG_QUALITY, 88])
-                if not success:
-                    raise ValueError("Ошибка подготовки разметки.")
-                reply["annotation"] = "data:image/jpeg;base64," + base64.b64encode(encoded).decode("ascii")
+                reply["annotation"] = annotation(result.annotated)
+                if isinstance(self.model, RowModel):
+                    for detection in reply["detections"]:
+                        detection["area_px2"] = detection.pop("area_mm2")
                 reply["scan_id"] = ""
                 if result.ready:
                     token = secrets.token_urlsafe(20)
@@ -130,16 +160,23 @@ class Station:
             if action == "field":
                 model = VisionModel.create(frame, p["points"], float(p["width"]), float(p["height"]))
             else:
+                if isinstance(self.model, RowModel):
+                    raise ValueError("Для ручной настройки сначала сохраните пустое поле с четырьмя углами.")
                 model = copy.deepcopy(self.model)
                 model.add_sample(frame, int(p["denom"]), p["side"], float(p["x"]), float(p["y"]))
-            model.save(self.profile)
-            self.model = model
-            self.revision = self.profile_hash()
-            self.profile_error = ""
-            self.scans.clear()
-            return {}
+            return self.save_profile(model, self.manual_path)
         finally:
             self.lock.release()
+
+    def save_profile(self, model, path):
+        model.save(path)
+        self.model = model
+        self.profile = path
+        self.revision = self.profile_hash()
+        self.profile_error = ""
+        self.proposal = None
+        self.scans.clear()
+        return {}
 
     def confirm(self, p):
         if p["checked"] is not True:

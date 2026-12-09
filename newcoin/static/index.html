@@ -122,8 +122,18 @@
         <section id="calibration" class="panel" hidden>
           <div class="sectionhead"><h2>Настройка поля</h2></div>
           <div class="seg">
-            <button id="fieldMode">Пустое поле</button
+            <button id="rowMode">По ряду</button>
+            <button id="fieldMode">Ручное поле</button
             ><button id="sampleMode">Образцы</button>
+          </div>
+          <div id="rowControls">
+            <h3>Один ряд слева направо</h3>
+            <p><b>1 · 2 · 5 · 10 · 20</b></p>
+            <p>Положите по одной монете каждого номинала с промежутками на ровный матовый коврик среднего тона. Закрепите камеру строго сверху. Метки присваиваются по порядку монет.</p>
+            <label id="flipLabel" hidden><input type="checkbox" id="flipRow"> Проверить перевёрнутый ряд</label>
+            <button id="rowPreview">Найти пять монет</button>
+            <button id="rowSave" class="green" hidden>Подтвердить и сохранить ряд</button>
+            <p id="rowHint" role="status"></p>
           </div>
           <div id="fieldControls">
             <p>

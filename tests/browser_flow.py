@@ -63,6 +63,7 @@ def check_station(url, folder, executable, screenshot, runs):
             page.locator("#still").click(position={"x": float(x) * box["width"] / 950,
                                                   "y": float(y) * box["height"] / 750})
 
+        page.locator("#fieldMode").click()
         upload(folder / "field.png")
         for x, y in CORNERS:
             point_at(x, y)

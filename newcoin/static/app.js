@@ -4,7 +4,8 @@ const values = [1, 2, 5, 10, 20];
 const counts = () => values.map((v) => Number($("count" + v).value));
 let state = { houses: [], entries: [], profile: null },
   tab = "cash",
-  mode = "field";
+  mode = "row";
+let proposal = null;
 let stream,
   raw = "",
   result,
@@ -69,6 +70,7 @@ function setCounts(numbers) {
   values.forEach((v, i) => ($("count" + v).value = numbers?.[i] ?? 0));
 }
 function clearScan() {
+  proposal = null;
   result = null;
   manual = false;
   $("checked").checked = false;
@@ -98,6 +100,22 @@ function update() {
     : "Для подсчёта по кадру завершите калибровку. Ручная касса доступна сразу.";
   $("fieldSave").disabled = points.length !== 4 || !raw;
   $("sampleSave").disabled = points.length !== 1 || !raw || !state.profile;
+  const rowProfile = state.profile?.mode === "row";
+  const twoSides = rowProfile && values.every(v => {
+    const sides = state.profile.summary[v];
+    return sides.front && sides.back;
+  });
+  show("flipLabel", rowProfile && !twoSides);
+  if (!rowProfile || twoSides) $("flipRow").checked = false;
+  $("rowPreview").disabled = !(raw || stream);
+  show("rowSave", Boolean(proposal));
+  $("rowHint").textContent = proposal
+    ? "Сверьте все пять меток с монетами. Сохранение сделает этот профиль рабочим."
+    : rowProfile && !twoSides
+      ? "Для проверки второй стороны переверните те же монеты, сохраните порядок и снимите новый кадр."
+      : "";
+  show("pointStatus", mode !== "row");
+  show("undo", mode !== "row");
   $("undo").disabled = !points.length;
   $("pointStatus").textContent =
     mode === "field"
@@ -124,13 +142,17 @@ function switchTab(next) {
     if (key === next) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
   }
-  if (next === "calibration" && raw) display(raw);
+  if (next === "calibration" && raw) display(proposal?.annotation || raw);
   if (next === "cash" && raw) display(result?.annotation || raw);
   drawPoints();
   update();
 }
 function selectMode(next) {
   mode = next;
+  proposal = null;
+  if (raw) display(raw);
+  show("rowControls", mode === "row");
+  $("rowMode").setAttribute("aria-pressed", mode === "row");
   points = [];
   show("fieldControls", mode === "field");
   show("sampleControls", mode === "sample");
@@ -331,7 +353,7 @@ action("manual", () => {
   else if (!result?.ready) setCounts([]);
 });
 $("still").onclick = (e) => {
-  if (tab !== "calibration" || busy || !raw) return;
+  if (mode === "row" || tab !== "calibration" || busy || !raw) return;
   const r = $("still").getBoundingClientRect(),
     x = ((e.clientX - r.left) * $("still").naturalWidth) / r.width,
     y = ((e.clientY - r.top) * $("still").naturalHeight) / r.height;
@@ -343,6 +365,28 @@ $("still").onclick = (e) => {
 action("undo", () => {
   points.pop();
   drawPoints();
+});
+action("rowMode", () => selectMode("row"));
+$("flipRow").onchange = () => { proposal = null; if (raw) display(raw); update(); };
+action("rowPreview", async () => {
+  proposal = null;
+  if (!raw) await setFrame(await capture(), "Снимок камеры");
+  display(raw);
+  proposal = await api("row-preview", {image: raw, flip: $("flipRow").checked});
+  display(proposal.annotation);
+  $("source").textContent = "Проверка ряда";
+});
+action("rowSave", async () => {
+  if (!proposal) return;
+  await api("row-save", {token: proposal.token});
+  clearScan();
+  raw = "";
+  show("frame", false);
+  show("video", Boolean(stream));
+  show("empty", !stream);
+  $("source").textContent = stream ? "Камера в эфире" : "Без кадра";
+  await refresh();
+  say("Ряд сохранён. Откройте кассу и посчитайте новую порцию.");
 });
 action("fieldMode", () => selectMode("field"));
 action("sampleMode", () => selectMode("sample"));
@@ -458,6 +502,11 @@ async function refresh() {
         "Лицо " + (s?.front || 0) + " · Оборот " + (s?.back || 0),
       ),
     );
+    if (s?.area_min_px2 != null) {
+      const range = document.createElement("small");
+      range.textContent = Math.round(s.area_min_px2) + "–" + Math.round(s.area_max_px2) + " пикс²";
+      row.append(range);
+    }
     if (s?.area_min_mm2 != null) {
       const range = document.createElement("small");
       const diameter = area => (2 * Math.sqrt(area / Math.PI)).toFixed(1);
@@ -561,6 +610,9 @@ $("transaction").oninput = (e) => {
 window.addEventListener("pagehide", () =>
   stream?.getTracks().forEach((t) => t.stop()),
 );
-selectMode("field");
+selectMode("row");
 switchTab("cash");
-run(refresh);
+run(async () => {
+  await refresh();
+  if (!state.profile && !state.entries.length) switchTab("calibration");
+});
