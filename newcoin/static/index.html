@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Ньюкоин · Касса ярмарки</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="seal" aria-hidden="true">Н</span>
+        <div><b>Ньюкоин</b><small>Школьная ярмарка</small></div>
+      </div>
+      <nav aria-label="Разделы">
+        <button id="cashTab" aria-current="page">Касса</button
+        ><button id="calibrationTab">Калибровка</button
+        ><button id="journalTab">Журнал</button>
+      </nav>
+    </header>
+    <main>
+      <div class="heading">
+        <h1 id="title">Рабочая касса</h1>
+        <span class="connection" id="connection">Подключение…</span>
+      </div>
+      <p id="message" class="message" role="status" hidden></p>
+      <div id="workspace">
+        <section class="viewer panel">
+          <div class="sectionhead">
+            <h2>Рабочее поле</h2>
+            <span class="tag" id="source">Без кадра</span>
+          </div>
+          <div id="stage">
+            <video id="video" autoplay muted playsinline hidden></video>
+            <div id="frame" hidden>
+              <img id="still" alt="Кадр рабочего поля" />
+              <div id="markers"></div>
+            </div>
+            <div id="empty">
+              <div class="finder" aria-hidden="true">◎</div>
+              <h3>Подключите камеру</h3>
+              <p>Покажите монеты на столе<br />или загрузите готовый снимок.</p>
+            </div>
+          </div>
+          <div class="toolbar">
+            <button id="camera">Включить камеру</button
+            ><button id="live" hidden>Вернуться к камере</button
+            ><button id="upload">Загрузить фото</button
+            ><input
+              id="photo"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              hidden
+            /><button id="analyze" class="green">Посчитать</button
+            ><button id="freeze" class="green" hidden>Снять кадр</button>
+          </div>
+          <div id="issues" role="status"></div>
+          <p class="hint" id="profileStatus"></p>
+        </section>
+        <section id="cash" class="panel">
+          <div class="sectionhead">
+            <h2>Текущая операция</h2>
+            <button id="manual" aria-pressed="false">Вручную</button>
+          </div>
+          <div class="amount">
+            <small>Сумма операции</small>
+            <div><strong id="total">0</strong> <span>ньюкоинов</span></div>
+          </div>
+          <div id="counts" class="counts"></div>
+          <form id="transaction">
+            <div class="grid">
+              <label>Торговый дом<select id="house" required></select></label
+              ><label
+                >Операция<select id="direction">
+                  <option value="приход">Приход</option>
+                  <option value="выдача">Выдача</option>
+                </select></label
+              >
+            </div>
+            <details id="newHouse">
+              <summary>Добавить торговый дом</summary>
+              <div class="grid">
+                <label>Код дома<input id="houseCode" maxlength="60" /></label
+                ><label>Название<input id="houseName" maxlength="120" /></label>
+              </div>
+              <button type="button" id="houseSave">Сохранить дом</button>
+            </details>
+            <div class="grid">
+              <label
+                >№ квитанции<input
+                  id="receipt"
+                  required
+                  placeholder="Например, Я-001" /></label
+              ><label
+                >Порция<input
+                  type="number"
+                  min="1"
+                  max="100000"
+                  id="portion"
+                  required
+                  value="1"
+              /></label>
+            </div>
+            <label
+              >Кассир<input
+                id="operator"
+                required
+                maxlength="120"
+                autocomplete="off" /></label
+            ><label id="noteLabel" hidden
+              >Причина ручного пересчёта<input id="note" maxlength="500"
+            /></label>
+            <label class="check"
+              ><input type="checkbox" id="checked" required />Проверены монеты,
+              сумма и торговый дом</label
+            ><button id="confirm" class="green wide">
+              Подтвердить операцию
+            </button>
+          </form>
+        </section>
+        <section id="calibration" class="panel" hidden>
+          <div class="sectionhead"><h2>Настройка поля</h2></div>
+          <div class="seg">
+            <button id="fieldMode">Пустое поле</button
+            ><button id="sampleMode">Образцы</button>
+          </div>
+          <div id="fieldControls">
+            <p>
+              Снимите пустое поле. На неподвижном кадре отметьте углы по часовой
+              стрелке, начиная с верхнего левого.
+            </p>
+            <div class="grid">
+              <label
+                >Ширина, мм<input
+                  id="width"
+                  type="number"
+                  min="1"
+                  placeholder="Измерьте" /></label
+              ><label
+                >Высота, мм<input
+                  id="height"
+                  type="number"
+                  min="1"
+                  placeholder="Измерьте"
+              /></label>
+            </div>
+            <button id="fieldSave" class="green">Сохранить поле</button>
+          </div>
+          <div id="sampleControls" hidden>
+            <p>
+              Положите образец на поле, снимите кадр и отметьте центр монеты.
+            </p>
+            <div class="grid">
+              <label>Номинал<select id="denom"></select></label
+              ><label
+                >Сторона<select id="side">
+                  <option value="front">Лицевая</option>
+                  <option value="back">Оборотная</option>
+                </select></label
+              >
+            </div>
+            <button id="sampleSave" class="green">Сохранить образец</button>
+          </div>
+          <p id="pointStatus"></p>
+          <button id="undo">Убрать последнюю отметку</button>
+          <h3>Собранные образцы</h3>
+          <div id="samples"></div>
+        </section>
+      </div>
+      <section id="journal" hidden class="panel">
+        <div class="sectionhead">
+          <h2>Записанные операции</h2>
+          <a class="button" id="export" href="/api/export" download
+            >Скачать CSV · ZIP</a
+          >
+        </div>
+        <p id="sync"></p>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Квитанция</th>
+                <th>Дом</th>
+                <th>Операция</th>
+                <th>Сумма</th>
+                <th>Способ</th>
+                <th>Отправка</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="journalRows"></tbody>
+          </table>
+        </div>
+        <p id="journalEmpty">Здесь появятся подтверждённые операции.</p>
+      </section>
+      <dialog id="reverseDialog">
+        <form method="dialog">
+          <h2>Сторно операции</h2>
+          <p id="reverseTitle"></p>
+          <label>Кассир<input id="reverseOperator" /></label
+          ><label>Причина<input id="reverseNote" /></label>
+          <div class="toolbar">
+            <button>Отмена</button
+            ><button type="button" id="reverseSave" class="green">
+              Записать сторно
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+  </body>
+</html>

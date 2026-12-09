@@ -17,3 +17,11 @@ tests/__init__.py — пакет тестов
 tests/test_station.py — операции кассы, CLI, интерфейс и заглушка Sheets
 tests/test_summary.js — проверки сводки
 tests/test_vision.py — синтетические проверки распознавания
+start-web-windows.cmd — запуск браузерной кассы под Windows
+start_web.py — подготовка окружения и запуск localhost
+newcoin/web.py — сервер кассы и очередь Google Sheets
+newcoin/static/index.html — рабочий экран
+newcoin/static/style.css — оформление кассы
+newcoin/static/app.js — видео, фото, касса, калибровка и журнал
+tests/browser_flow.py — сквозной сценарий Chromium
+tests/test_web.py — проверки серверной кассы и совместимости журнала
