@@ -1,0 +1,293 @@
+'use strict';
+const $=s=>document.querySelector(s), values=[1,2,5,10,20];
+const canvas=$('canvas'), ctx=canvas.getContext('2d'), video=$('video'), modal=$('dialog');
+const base=location.search==='?test'?'newcoins-test:':'newcoins-v1:';
+const read=(key,fallback=null)=>JSON.parse(localStorage.getItem(base+key)||'null')??fallback;
+function write(key,value){
+  try{localStorage.setItem(base+key,JSON.stringify(value));return true}
+  catch{alert('Не удалось сохранить данные в этом браузере. Проверьте свободное место.');return false}
+}
+const blank=()=>[0,0,0,0,0], sum=a=>a.reduce((s,n,i)=>s+n*values[i],0);
+let counts=blank(), original=blank(), stream, frame, blob, result, profile, source='', mode='idle', busy=false;
+let edits=[], selected=read('device',''), marked=read('markers',false), needCheck=false, live=false;
+const key=()=> 'profile:'+source;
+const isCam=()=>source.startsWith('cam:');
+const hasMarks=()=>isCam()&&marked;
+const logKey=()=>source==='demo'?'demo-log':'log';
+const historyRows=()=>read(logKey(),[]);
+const state=t=>{$('#state').textContent=t;$('#dot').classList.toggle('on',!!stream)};
+const notice=(s,warn=false)=>{$('#message').textContent=s;$('#message').classList.toggle('warn',warn)};
+const action=(title,cb,primary=false,parent=$('#actions'))=>{
+  const b=document.createElement('button'); b.textContent=title; b.onclick=cb;
+  if(primary)b.className='primary';parent.append(b);return b
+};
+$('#art').innerHTML=values.map((n,i)=>{
+  const size=[32,40,48,64,80][i];
+  return '<g transform="translate('+[54,109,173,251,345][i]+' '+(107-size/2)+')"><path d="M-20 -50H20L50 -20V20L20 50H-20L-50 20V-20Z" fill="#efd4a5" stroke="#bd8b53" stroke-width="3" transform="scale('+size/100+')"/><text text-anchor="middle" y="6" font-weight="700" fill="#704823" font-size="18">'+n+'</text></g>'
+}).join('');
+$('#rows').innerHTML=values.map((v,i)=>'<div class="line"><span class="token">'+v+'</span><span class="spacer"></span><button data-step="-1" aria-label="Убрать '+v+'">−</button><b>0</b><button data-step="1" aria-label="Добавить '+v+'">+</button><span class="subtotal">0</span></div>').join('');
+function totals(){
+  $('#sum').textContent=sum(counts).toLocaleString('ru');
+  $('#count').textContent=counts.reduce((a,b)=>a+b,0)+' шт.';
+  $('#badge').textContent=historyRows().length;
+  document.querySelectorAll('.line').forEach((line,i)=>{
+    line.querySelector('b').textContent=counts[i];
+    line.querySelector('.subtotal').textContent=counts[i]*values[i];
+    line.querySelectorAll('button').forEach(b=>{
+      const step=Number(b.dataset.step);
+      b.disabled=busy||mode!=='review'||counts[i]+step<0;
+      b.onclick=()=>{counts[i]+=step;edits.push((step>0?'+':'−')+values[i]);totals()}
+    })
+  })
+}
+$('#account').onclick=accounts;
+const zoneKey=()=> 'area:'+source;
+const zone=()=>isCam()&&!hasMarks()?read(zoneKey(),[0,0,0,0]):null;
+function render(){
+  $('#account').disabled=busy||mode==='review'||mode==='setup';
+  const a=$('#actions');a.replaceChildren();
+  $('#camera').textContent=stream?'Выключить':'Включить камеру';
+  $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
+  if(busy)action('Обработка…',null,true).disabled=true;
+  else if(mode==='setup'){
+    action('Повторить',ready);action('Сохранить ряд',saveProfile,true)
+  }else if(mode==='review'){
+    action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
+  }else if(mode==='done'){
+    action('Следующий чек',ready,true)
+  }else if(!source)action('Начать с камеры',openCamera,true);
+  else {
+    if(profile)action('Настроить',()=>scan(true));
+    action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
+  }
+  for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy;
+  totals()
+}
+function ready(){
+  result=null;counts=blank();edits=[];needCheck=false;mode='idle';$('#timer').textContent='';
+  live=!!stream;video.hidden=!live;canvas.hidden=live||!frame;$('#empty').hidden=live||!!frame;
+  if(!live&&frame)draw();
+  if(live)state('Камера включена');
+  notice(!source?'Включите камеру или выберите фото с рядом монет.':
+    !profile?'Разложите 1, 2, 5, 10 и 20 в один ряд с зазорами. Снимите ряд.':
+    source==='demo'?'Учебный кадр. Записи сохраняются отдельно.':
+    isCam()?'Выложите монеты в один слой с промежутками.':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
+  render()
+}
+function stop(){
+  stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;frame=blob=null;
+  source='';profile=null;state('Камера выключена')
+}
+async function openCamera(){
+  if(busy)return;
+  if(stream){stop();ready();return}
+  stop();busy=true;ready();state('Подключение…');
+  try{
+    const constraints={width:{ideal:1920},height:{ideal:1080}};
+    if(selected)constraints.deviceId={exact:selected};
+    stream=await navigator.mediaDevices.getUserMedia({video:constraints,audio:false});
+    const t=stream.getVideoTracks()[0];
+    source='cam:'+t.getSettings().deviceId;profile=read(key());
+    if(!!profile?.marks!==marked)profile=null;
+    video.srcObject=stream;await video.play();
+    t.onended=()=>{if(!live&&result){stream=null;state('Камера отключена');render();return}
+      stop();ready();notice('Камера отключилась. Подключите её снова.',true)};
+    ready()
+  }catch(e){
+    stop();ready();notice(e.name==='NotAllowedError'?'Разрешите доступ к камере в браузере.':'Камера недоступна. Закройте другие приложения или выберите другую камеру в настройках.',true)
+  }finally{busy=false;render()}
+}
+async function loadPicture(file,kind){
+  const picture=await createImageBitmap(file);
+  const k=Math.min(1,2048/Math.max(picture.width,picture.height));
+  stop();source=kind;profile=read(key());frame=document.createElement('canvas');
+  frame.width=Math.round(picture.width*k);frame.height=Math.round(picture.height*k);
+  frame.getContext('2d').drawImage(picture,0,0,frame.width,frame.height);picture.close();
+  blob=k===1&&file.type==='image/jpeg'?file:null;
+  state(kind==='demo'?'Учебное фото':'Фото');ready()
+}
+async function example(n){
+  selectSale(null);
+  await loadPicture(await (await fetch('/example/'+n)).blob(),'demo');
+  if(n===8)profile=null;
+  ready()
+}
+$('#camera').onclick=openCamera;$('#demo').onclick=()=>example(8);
+$('#photo').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(file)try{await loadPicture(file,'photo')}catch{notice('Не удалось открыть файл. Используйте JPG или PNG.',true)}
+};
+function draw(){
+  canvas.width=frame.width;canvas.height=frame.height;ctx.drawImage(frame,0,0);
+  if(!result)return;
+  const fit=Math.min($('#stage').clientWidth/canvas.width,$('#stage').clientHeight/canvas.height);
+  const scale=Math.max(1,.78/fit);
+  function polygon(points,color){
+    ctx.beginPath();points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.closePath();
+    ctx.lineWidth=4*scale;ctx.strokeStyle='#142238b0';ctx.stroke();
+    ctx.lineWidth=2*scale;ctx.strokeStyle=color;ctx.stroke()
+  }
+  if(result.marks)polygon(result.marks,'#73aaff');
+  if(zone()?.some(Boolean)){
+    const [l,t,r,b]=zone();const x=canvas.width/100,y=canvas.height/100;
+    polygon([[l*x,t*y],[(100-r)*x,t*y],[(100-r)*x,(100-b)*y],[l*x,(100-b)*y]],'#73aaff')
+  }
+  result.coins.forEach(c=>{
+    const color=c.value?'#95e3fc':'#ff9953';polygon(c.points,color);
+    const r=16*scale;ctx.beginPath();ctx.arc(c.x,c.y,r,0,Math.PI*2);
+    ctx.fillStyle='#171e29';ctx.fill();ctx.strokeStyle=color;ctx.stroke();
+    ctx.font='bold '+17*scale+'px Segoe UI';ctx.fillStyle=color;ctx.textAlign='center';
+    ctx.textBaseline='middle';ctx.fillText(c.value||'?',c.x,c.y)
+  })
+}
+async function scan(setup,empty=false){
+  if(busy||!source)return;
+  const start=performance.now();busy=true;render();
+  try{
+    if(stream){
+      if(video.readyState<2||!video.videoWidth)throw Error('Дождитесь кадра с камеры.');
+      frame=document.createElement('canvas');frame.width=video.videoWidth;frame.height=video.videoHeight;
+      frame.getContext('2d').drawImage(video,0,0);blob=null
+    }
+    const data=blob||await new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95));
+    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks()};
+    const response=await fetch('/detect',{method:'POST',headers:{'X-Options':JSON.stringify(options)},body:data});
+    const info=await response.json();
+    if(!response.ok)throw Error(info.error);
+    if(empty){
+      notice(info.note+' Яркость '+info.range.join('–')+' из 255.',true);
+      return
+    }
+    result=info;live=false;video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
+    state(setup?'Сверка ряда':source==='demo'?'Учебный чек':'Проверка кадра');
+    if(setup){
+      notice('Сверьте все пять подписей на кадре. '+(result.profile.learned?'Сохранить оборотную сторону?':'Оранжевые контуры вне ряда не войдут в профиль.'))
+    }else{
+      counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
+      const issues=result.coins.filter(c=>!c.value);
+      const reverse=!profile.learned&&result.coins.some(c=>c.side==='B');
+
+      needCheck=!!(source==='photo'||issues.length||result.note||reverse||!sum(counts));
+      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(issues[0].shape||issues[0].uncertain||'')+'. ':'')+
+        (result.note||(reverse?'Оборот без отдельной калибровки. Сверьте тёмные монеты.':!sum(counts)?'Нет распознанных монет.':issues.length?'':'Сверьте метки. Исправьте количество кнопками − и +.')),needCheck)
+    }
+    result.latency=Math.round(performance.now()-start);
+    $('#timer').textContent=result.latency+' мс'
+  }catch(e){
+    notice(e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
+  }finally{busy=false;render()}
+}
+async function saveProfile(){
+  const next={...result.profile};
+  if(!write(key(),next))return;
+  profile=next;
+  if(source==='demo')await example(2);else ready()
+}
+function dialog(title,html){
+  $('#dialog h2').textContent=title;const body=$('#body');body.innerHTML=html;
+  if(!modal.open)modal.showModal();return body
+}
+$('#close').onclick=()=>modal.close();
+canvas.onclick=e=>{
+  if(mode!=='review')return;
+  const box=canvas.getBoundingClientRect(), k=Math.min(box.width/canvas.width,box.height/canvas.height);
+  const x=(e.clientX-box.left-box.width/2)/k+canvas.width/2,y=(e.clientY-box.top-box.height/2)/k+canvas.height/2;
+  const coin=result.coins.find(c=>Math.hypot(x-c.x,y-c.y)<Math.max(20/k,Math.min(c.d*.44,60/k)));
+  if(!coin)return;
+  const body=dialog('Исправить метку','<p>'+(coin.shape||coin.uncertain||'Укажите номинал')+'</p>');
+  for(const n of [...values,0])action(n||'Пропустить',()=>{
+    const before=coin.value;
+    if(before&&counts[values.indexOf(before)]>0)counts[values.indexOf(before)]--;
+    if(n)counts[values.indexOf(n)]++;
+    coin.value=n;edits.push((before||'?')+' → '+n);modal.close();draw();totals();
+    notice('Проверьте итог и поправки перед записью.')
+  },false,body)
+};
+function commit(){
+  if(!sum(counts)){notice('Нулевой чек не записан. Поправьте счёт или переснимите.',true);return}
+  if(sale&&source!=='demo')return confirmSale();
+  if(needCheck){
+    const body=dialog('Ручная сверка','<p>Проверьте все метки и количество в строках. Контуры со знаком «?» в сумму не входят.</p>');
+    action('Вернуться',()=>modal.close(),false,body);
+    action('Сумма верна · '+sum(counts)+' НК',()=>{modal.close();record()},true,body)
+  }else record()
+}
+function record(){
+  if(mode!=='review')return;
+  const entry={date:new Date().toISOString(),counts,original,edits,total:sum(counts),
+    source:isCam()?'Камера':source==='demo'?'Пример':'Фото',ms:result.latency,manual:needCheck,
+    doubts:result.coins.filter(c=>!c.value).length};
+  if(sale&&source!=='demo')Object.assign(entry,sale,{id:crypto.randomUUID(),status:'pending'});
+  if(!write(logKey(),[entry,...historyRows()]))return;
+  mode='done';if(entry.id){render();savedSale(entry);return}notice(source==='demo'?'Учебный чек сохранён отдельно.':'Чек сохранён в журнале. Уберите монеты со стола.');render()
+}
+$('#settings').onclick=async()=>{
+  const body=dialog('Настройка','<p>Камера сверху, матовый белый лист и ровный свет. Для нового фона размер монет настраивать заново не нужно.</p>'+
+  '<label>Камера<select id="devices"><option value="">По умолчанию</option></select></label>'+
+  '<label><input id="markers" type="checkbox"> Выравнивать по четырём синим меткам</label>'+
+  '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
+  '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
+  const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
+  const offsets=[];
+  if(isCam()&&!hasMarks()){
+    const area=document.createElement('fieldset');
+    area.innerHTML='<legend>Отступы рабочей зоны, %</legend>';
+    const current=zone();
+    ['Слева','Сверху','Справа','Снизу'].forEach((text,i)=>{
+      const label=document.createElement('label');label.textContent=text+' ';
+      const input=document.createElement('input');input.type='number';input.min='0';input.max='40';input.value=current[i];offsets.push(input);label.append(input);area.append(label)
+    });body.append(area)
+  }
+  const saveZone=()=>{if(offsets.length)write(zoneKey(),offsets.map(e=>Math.max(0,Math.min(40,Number(e.value)||0))))};
+  if(live)action('Проверить пустое поле',()=>{saveZone();modal.close();scan(false,true)},false,body);
+  action('Применить',()=>{
+    saveZone();
+    const changed=selected!==devices.value||marked!==marks.checked;
+    selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
+    modal.close();if(changed&&stream){stop();openCamera()}
+  },true,body);
+  if(!busy&&mode==='idle')action('Завершить работу',async()=>{
+    if(!confirm('Выключить камеру и остановить локальный сервер кассы на этом компьютере?'))return;
+    modal.close();stop();ready();
+    try{
+      const r=await fetch('/stop',{method:'POST',headers:{'X-Newcoins':'stop'}});
+      if(!r.ok)throw Error();
+      notice('Касса остановлена. Можно закрыть вкладку.');
+    }catch{notice('Проверьте окно запуска.',true)}
+  },false,body);
+  if(source)action('Новый ряд',()=>{modal.close();profile=null;ready()},false,body);
+  action('Учебный пример',()=>{modal.close();example(8)},false,body);
+  try{
+    const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId);
+    cams.forEach((d,i)=>devices.add(new Option(d.label||'Камера '+(i+1),d.deviceId)));
+    devices.value=selected
+  }catch{}
+};
+$('#log').onclick=()=>{
+  const rows=historyRows(),body=dialog(source==='demo'?'Учебный журнал':'Журнал чеков','<p>Всего '+rows.length+' · '+rows.reduce((s,r)=>s+r.total,0)+' НК</p>');
+  if(!rows.length)return;
+  action('Скачать CSV',()=>{
+    const data=[['Дата','Источник',...values,'Сумма','Авто 1','Авто 2','Авто 5','Авто 10','Авто 20','Поправки','Сверка','Пропущено','мс','Дом','Инкассация','Статус'],
+      ...rows.map(r=>[r.date,r.source,...r.counts,r.total,...r.original,r.edits.length?'Правка '+r.edits.join(', '):'',r.manual?'Да':'Нет',r.doubts,r.ms,r.house?'Дом '+r.house:'',r.turn||'',r.status||''])];
+    const url=URL.createObjectURL(new Blob(['\ufeff'+data.map(row=>row.join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='Ньюкоины-'+new Date().toISOString().slice(0,10)+'.csv';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  },true,body);
+  for(const r of rows.slice(0,150)){
+    const article=document.createElement('article');
+    const strong=document.createElement('strong');strong.textContent=r.total+' НК · '+new Date(r.date).toLocaleString('ru');
+    const details=document.createElement('small');
+    details.textContent=[r.source,...r.counts.map((n,i)=>values[i]+' × '+n),...r.edits].join('　');
+    article.append(strong,document.createElement('br'),details);statusRow(article,r);body.append(article)
+  }
+};
+document.addEventListener('keydown',e=>{
+  if(e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='Escape'&&mode!=='idle'){ready();return}
+  if(e.code==='Space'&&source&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}
+  if(e.key==='Enter'&&mode!=='idle'&&!e.target.matches('button:focus-visible')){
+    e.preventDefault();if(mode==='setup')saveProfile();else if(mode==='review')commit();else ready()
+  }
+});
+ready();

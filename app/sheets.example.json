@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "event": "",
+  "houses": [],
+  "spreadsheet_id": "",
+  "sheet_id": 0,
+  "tab": "",
+  "last_row": 100,
+  "key_file": "~/.newcoins/service-account.json"
+}
