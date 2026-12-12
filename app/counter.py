@@ -22,6 +22,8 @@ except (OSError,ValueError,TypeError,AttributeError):
     print('Ошибка параметров таблицы. Включён локальный режим.')
 HOST = f'127.0.0.1:{PORT}'
 URL = 'http://'+HOST
+from google_link import setup
+connection=setup(URL,ledger,VERIFY)
 ASSETS = {'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css','text/css'),
           '/app.js':('app.js','text/javascript'),'/plate':('plate.html','text/html; charset=utf-8')}
 
@@ -61,18 +63,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Host')!=HOST:
             return self.send_error(403)
         path=self.path.split('?')[0]
+        if path=='/connected':
+            return self.reply('<!doctype html><meta charset="UTF-8"><title>Ньюкоины</title><p>Вернитесь в окно кассы, чтобы проверить результат входа и выбрать лист. Эту вкладку можно закрыть.</p>'.encode(),'text/html; charset=utf-8')
         if path=='/ledger':
-            return self.reply(ledger.info())
+            return self.reply(connection.ledger.info())
         if path=='/ping':
-            return self.reply({'app':'newcoins-17839','version':3})
+            return self.reply({'app':'newcoins-17839','version':4})
         if path not in CACHE:
             return self.send_error(404)
         self.reply(*CACHE[path])
 
     def do_POST(self):
-        if self.headers.get('Host')!=HOST or self.headers.get('Origin')!=URL or self.path not in ('/detect','/ledger','/stop'):
+        if self.headers.get('Host')!=HOST or self.headers.get('Origin')!=URL or self.path not in ('/detect','/ledger','/stop','/google'):
             return self.send_error(403)
         try:
+            if self.path=='/google':
+                n=int(self.headers['Content-Length'])
+                if self.headers.get('Content-Type')!='application/json' or not 0<n<512:
+                    return self.send_error(400)
+                event=json.loads(self.rfile.read(n))
+                return self.reply(connection.action(event['op'],event.get('tab')))
             if self.path=='/stop':
                 if self.headers.get('X-Newcoins')!='stop':
                     return self.send_error(403)
@@ -83,7 +93,8 @@ class Handler(BaseHTTPRequestHandler):
                 n=int(self.headers['Content-Length'])
                 if self.headers.get('Content-Type')!='application/json' or not 0<n<8192:
                     return self.send_error(400)
-                return self.reply(ledger.submit(json.loads(self.rfile.read(n))))
+                with connection.lock:
+                    return self.reply(connection.ledger.submit(json.loads(self.rfile.read(n))))
             start = time.perf_counter()
             options = json.loads(self.headers['X-Options'])
             n = int(self.headers['Content-Length'])
@@ -109,7 +120,7 @@ if __name__=='__main__':
         try:
             running=json.load(urlopen(URL+'/ping',timeout=2))
             if running.get('app')=='newcoins-17839':
-                if running.get('version')!=3:
+                if running.get('version')!=4:
                     sys.exit('Закройте старое окно запуска Ньюкоинов и повторите запуск.')
                 if not VERIFY and '--quiet' not in sys.argv:
                     webbrowser.open(URL+('/?test' if test else '/'))

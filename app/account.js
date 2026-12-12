@@ -15,17 +15,48 @@ function selectSale(next){
  $('#privacy').textContent=next?'В таблицу отправляются только данные подтверждённого чека':'На этом компьютере · Без отправки в сеть';
  modal.close()
 }
-async function accounts(){
+let googleTimer;
+async function accounts(op='status',tab=null){
+ if(typeof op!=='string')op='status';
+ clearTimeout(googleTimer);
  const body=dialog('Режим кассы','');
  action('Просто посчитать',()=>selectSale(null),!sale,body);
  const h=document.createElement('h3');h.textContent='Учёт в Google Таблице';body.append(h);
- let info;
- try{info=await (await fetch('/ledger')).json()}catch{}
- if(!info?.enabled||source==='demo'){
-   const p=document.createElement('p');p.textContent=source==='demo'?'В учебном режиме отправка отключена.':'Таблица пока не подключена. Нужны адрес приёмника, список домов и соответствие колонок. Сейчас работает локальный журнал.';
-   body.append(p);return
+ const p=document.createElement('p');p.id='googleInfo';body.append(p);
+ if(source==='demo'){p.textContent='В учебном режиме отправка отключена.';return}
+ p.textContent='Проверка подключения…';
+ let state,info;
+ try{
+   const reply=await fetch('/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,tab})});
+   state=await reply.json();
+   info=await (await fetch('/ledger')).json()
+ }catch{p.textContent='Касса недоступна. Проверьте окно запуска.';return}
+ if(!modal.open||!p.isConnected)return;
+ if(state.waiting){
+   p.textContent='Войдите в Google и выберите одну таблицу в системном браузере.';
+   action('Отменить вход',()=>accounts('cancel'),false,body);
+   googleTimer=setTimeout(()=>{if(modal.open&&p.isConnected)accounts()},1200);
+   return
  }
- const select=document.createElement('select');
+ if(state.linked){
+   p.textContent=state.message||('Файл · '+state.file);
+   const list=document.createElement('select');list.setAttribute('aria-label','Лист таблицы');
+   list.add(new Option('Выберите лист',''));
+   for(const t of state.tabs)list.add(new Option(t.title,String(t.id)));
+   if(state.current!=null)list.value=String(state.current);
+   body.append(list);
+   action('Выбрать лист',()=>{if(!list.value){list.focus();return}selectSale(null);accounts('select',Number(list.value))},false,body);
+   action('Отключить Google',()=>{
+     if(!confirm('Удалить подключение с этого компьютера и отозвать разрешение приложения в Google? Журнал останется.'))return;
+     selectSale(null);accounts('disconnect')
+   },false,body);
+   if(!state.bound)return
+ }else{
+   p.textContent=state.message||(info.enabled?'Включена настройка администратора.':'Выберите файл через Google. Кадры останутся на компьютере.');
+   action('Подключить Google Таблицу',()=>accounts('connect'),false,body)
+ }
+ if(!info.enabled)return;
+ const select=document.createElement('select');select.setAttribute('aria-label','Торговый дом');
  select.add(new Option('Выберите номер дома',''));
  for(const n of info.houses)select.add(new Option('Дом '+n,n));
  body.append(select);

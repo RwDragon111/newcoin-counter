@@ -28,6 +28,8 @@ $('#art').innerHTML=values.map((n,i)=>{
 $('#rows').innerHTML=values.map((v,i)=>'<div class="line"><span class="token">'+v+'</span><span class="spacer"></span><button data-step="-1" aria-label="Убрать '+v+'">−</button><b>0</b><button data-step="1" aria-label="Добавить '+v+'">+</button><span class="subtotal">0</span></div>').join('');
 function totals(){
   $('#sum').textContent=sum(counts).toLocaleString('ru');
+  $('#sum').setAttribute('aria-label','Скопировать сумму '+sum(counts));
+  $('#copied').textContent='';
   $('#count').textContent=counts.reduce((a,b)=>a+b,0)+' шт.';
   $('#badge').textContent=historyRows().length;
   document.querySelectorAll('.line').forEach((line,i)=>{
@@ -283,7 +285,7 @@ $('#log').onclick=()=>{
   }
 };
 document.addEventListener('keydown',e=>{
-  if(e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.target.id==='sum'||e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'&&mode!=='idle'){ready();return}
   if(e.code==='Space'&&source&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}
   if(e.key==='Enter'&&mode!=='idle'&&!e.target.matches('button:focus-visible')){
@@ -291,3 +293,19 @@ document.addEventListener('keydown',e=>{
   }
 });
 ready();
+
+let copyTimer;
+$('#sum').onclick=async()=>{
+  const number=String(sum(counts));
+  try{
+    await navigator.clipboard.writeText(number);
+    clearTimeout(copyTimer);
+    $('#copied').textContent='Скопировано';
+    copyTimer=setTimeout(()=>{$('#copied').textContent=''},2200)
+  }catch{
+    const body=dialog('Скопируйте число вручную','<p>Браузер не дал доступ к буферу. Нажмите Ctrl+C или ⌘C.</p>');
+    const input=document.createElement('input');
+    input.id='manualCopy';input.readOnly=true;input.value=number;input.setAttribute('aria-label','Сумма без единиц');
+    body.append(input);input.focus();input.select()
+  }
+};

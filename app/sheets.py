@@ -5,10 +5,10 @@ import re
 
 
 class SheetsAPI:
-    def __init__(self, config):
+    def __init__(self, config, credentials=None):
         from google.oauth2.service_account import Credentials
         from google.auth.transport.requests import AuthorizedSession
-        credentials=Credentials.from_service_account_file(
+        credentials=credentials or Credentials.from_service_account_file(
             str(Path(config['key_file']).expanduser()),
             scopes=['https://www.googleapis.com/auth/spreadsheets'])
         self.session=AuthorizedSession(credentials)
@@ -16,6 +16,12 @@ class SheetsAPI:
         if not re.fullmatch('[A-Za-z0-9_-]+',sheet):
             raise ValueError('Некорректный идентификатор таблицы.')
         self.url='https://sheets.googleapis.com/v4/spreadsheets/'+quote(sheet,safe='')
+
+    def metadata(self):
+        fields='properties(title),sheets(properties(sheetId,title,sheetType,hidden,gridProperties(rowCount,columnCount)))'
+        response=self.session.get(self.url,params={'fields':fields},timeout=12)
+        response.raise_for_status()
+        return response.json()
 
     def read(self,ranges):
         params={'ranges':ranges,'fields':'sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,formattedValue,note,dataValidation))))'}

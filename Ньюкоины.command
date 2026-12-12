@@ -6,7 +6,7 @@ case "$(uname -m)" in
   x86_64) UV="$PWD/runtime/intel/uv"; URL="https://files.pythonhosted.org/packages/d5/40/75f1529a8bf33cc5c885048e64a014c3096db5ac7826c71e20f2b731b588/uv-0.9.17-py3-none-macosx_10_12_x86_64.whl"; SUM="233b3d90f104c59d602abf434898057876b87f64df67a37129877d6dab6e5e10" ;;
   *) echo "Нужен Mac с процессором Intel или Apple Silicon"; exit 1 ;;
 esac
-ROOT="$HOME/Library/Application Support/Newcoins/runtime-3"
+ROOT="$HOME/Library/Application Support/Newcoins/runtime-4"
 if [ ! -f "$ROOT/ready" ] || [ ! -x "$ROOT/bin/python" ]; then
   echo "Первый запуск. Идёт подготовка камеры, нужен интернет."
   if [ ! -x "$UV" ]; then
