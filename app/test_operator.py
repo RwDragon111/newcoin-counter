@@ -34,15 +34,41 @@ def deliver(row):
 ledger=Ledger(dict(event='fake-only',houses=[19,20,22,30,31],third_column='Z'),deliver=deliver)
 """
 STREAM = """(()=>{
+ window.tracks=[];
  const surface=document.createElement('canvas');
  surface.width=1920;surface.height=1080;
+ window.makePortrait=()=>{window.portrait=true;surface.width=1080;surface.height=1920};
  window.paint=async data=>{
    const img=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]));
-   surface.getContext('2d').drawImage(img,0,0);img.close()
+   const c=surface.getContext('2d');
+   c.save();
+   if(window.portrait){c.translate(surface.width,0);c.rotate(Math.PI/2)}
+   c.drawImage(img,0,0,window.portrait?surface.height:surface.width,
+      window.portrait?surface.width:surface.height);c.restore();img.close()
  };
+ if(!navigator.mediaDevices){
+   // Playwright WebKit on Windows omits Blob bytes in intercepted requests.
+   // Preserve the exact JPEG in that transport as a binary request body.
+   const send=window.fetch;
+   window.fetch=async (path,options)=>{
+     if(options?.body instanceof Blob){
+       options.headers['Content-Type']=options.body.type;
+       options.body=await options.body.arrayBuffer()
+     }
+     return send(path,options)
+   };
+   return
+ }
  navigator.mediaDevices.getUserMedia=async ({video})=>{
    if(video.facingMode?.ideal!=='environment')throw Error('Rear camera expected');
-   const stream=surface.captureStream(20);
+   if(video.frameRate?.max>18)throw Error('Unbounded fps');
+   if(video.width.max===1280){surface.width=1280;surface.height=720}
+   const stream=surface.captureStream(video.frameRate.ideal);
+   const track=stream.getVideoTracks()[0];tracks.push(track);
+   const timer=setInterval(()=>{
+     if(track.readyState==='ended'){clearInterval(timer);return}
+     surface.getContext('2d').fillRect(0,0,1,1)
+   },1000/video.frameRate.ideal);
    stream.getVideoTracks()[0].getSettings=()=>({deviceId:'rear'});
    setTimeout(()=>surface.getContext('2d').drawImage(surface,0,0),50);
    return stream
@@ -69,6 +95,15 @@ def setup(folder):
     return context
 
 
+def owner(op='status',**fields):
+    conn=http.client.HTTPConnection('127.0.0.1',18439,timeout=6)
+    conn.request('POST','/shift',json.dumps(dict(op=op,**fields)),
+                 {'Origin':LOCAL,'X-Newcoins':'owner','Content-Type':'application/json'})
+    response=conn.getresponse()
+    assert response.status==200
+    return json.loads(response.read())
+
+
 def launch(folder):
     for port in [18439,18441]:
         with socket.socket() as sock:
@@ -79,7 +114,10 @@ def launch(folder):
                   env=dict(os.environ,NEWCOINS_PYTHON=sys.executable),stdout=sp.PIPE,text=True,encoding='utf8')
     assert LOCAL in proc.stdout.readline()
     proc.stdout.readline()
-    return proc,re.search(r'(\d{8})\s*$',proc.stdout.readline()).group(1)
+    output=proc.stdout.readline()
+    code=owner()['code']
+    assert re.fullmatch(r'[0-9]{4}',code) and not re.search(r'\b[0-9]{4}\b',output)
+    return proc,code
 
 
 def stop(proc):
@@ -95,13 +133,23 @@ def test():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
         folder=Path(tmp)
         trust=setup(folder)
+        # The WebKit test transport drops Set-Cookie on fulfilled navigations.
+        # Only the synthetic TLS client keeps the session returned by the fixture.
+        webkit=os.getenv('ENGINE')=='webkit'
+        simulated={}
         def verified(route):
             request=route.request
             assert request.url.startswith(PHONE+'/')
             conn=http.client.HTTPSConnection('127.0.0.1',18441,context=trust,timeout=10)
             headers={k:v for k,v in request.all_headers().items() if k not in ['connection','content-length','host']}
+            if webkit:
+                context=request.frame.page.context
+                if context in simulated:
+                    headers['cookie']=simulated[context]
             conn.request(request.method,urlsplit(request.url).path,request.post_data_buffer,headers)
             response=conn.getresponse()
+            if webkit and response.getheader('Set-Cookie'):
+                simulated[context]=response.getheader('Set-Cookie').split(';',1)[0]
             route.fulfill(status=response.status,headers=dict(response.getheaders()),body=response.read())
             conn.close()
 
@@ -110,7 +158,7 @@ def test():
         proc,newcode=launch(folder)
         try:
             assert code!=newcode
-            browser=pw.chromium.launch(channel='chrome')
+            browser=pw.webkit.launch() if os.getenv('ENGINE')=='webkit' else pw.chromium.launch(channel='chrome')
             desktop=browser.new_page()
             desktop.goto(LOCAL)
             desktop.click('#account')
@@ -118,6 +166,7 @@ def test():
             desktop.click('#settings')
             desktop.get_by_text('Открыть смену для телефонов',exact=True).click()
             desktop.get_by_text('Закрыть смену для телефонов',exact=True).wait_for()
+            assert desktop.locator('#pairingCode').inner_text().endswith(newcode)
             def connect(width):
                 ctx=browser.new_context(viewport={'width':width,'height':844},is_mobile=True,has_touch=True)
                 ctx.route(PHONE+'/**',verified)
@@ -136,6 +185,17 @@ def test():
                 assert not page.get_by_text('Завершить работу',exact=True).count()
                 page.click('#close')
                 page.click('#account')
+                page.get_by_text('Проверить доступ',exact=True).wait_for()
+                assert page.evaluate('!desk')
+                label=page.evaluate('deviceLabel')
+                assert label and label in page.locator('#body').inner_text()
+                assert page.evaluate('''async()=> (await fetch('/sale',{method:'POST',headers:{
+                  ...operatorHeaders,'Content-Type':'application/json'},body:'{}'})).status===422''')
+                desktop.get_by_text('Обновить телефоны',exact=True).click()
+                desktop.get_by_text('Подтвердить '+label,exact=True).click()
+                desktop.get_by_text('Отозвать '+label,exact=True).wait_for()
+                page.wait_for_timeout(300)
+                page.get_by_text('Проверить доступ',exact=True).click()
                 page.get_by_role('button',name='Google Таблица',exact=True).click()
                 page.click('#rangeButton')
                 page.fill('#rangeStart','20')
@@ -145,6 +205,27 @@ def test():
                 return page
 
             a,b=connect(390),connect(412)
+            if webkit and not a.evaluate("!!navigator.mediaDevices && !!document.createElement('canvas').captureStream"):
+                # Windows WebKit may ship without MediaStream. Exercise the same
+                # operator screen with oriented JPEGs in that case.
+                a.select_option('#house','20')
+                for i in (8,2):
+                    a.set_input_files('#file',dict(name='test.jpg',mimeType='image/jpeg',buffer=images()[i]))
+                    a.wait_for_timeout(300)
+                    if i==2:
+                        a.click('#chooseField')
+                        area=a.locator('#stage')
+                        assert abs(area.bounding_box()['width']/area.bounding_box()['height']-16/9)<.02
+                        area.tap(position=dict(x=300,y=170))
+                        area.tap(position=dict(x=50,y=35))
+                        assert a.evaluate('!editing.start && editing.draft[0]>10')
+                        a.click('#cancelField')
+                    a.click('#actions .primary')
+                    if i==8:a.get_by_text('Сохранить ряд',exact=True).click()
+                expect(a.locator('#sum')).to_have_text('76')
+                browser.close()
+                print('WebKit without MediaStream: verified test transport, pairing UI, device grants, wide layout, two taps, JPEG 76 OK')
+                return
             def paint(page,i):
                 page.evaluate('x=>paint(x)',base64.b64encode(images()[i]).decode())
                 page.wait_for_timeout(300)
@@ -162,6 +243,73 @@ def test():
             calibrate(b)
             assert b.evaluate('zone()[0]===0')
             assert a.evaluate('zone()[0]===2')
+            # Simulate a portrait device showing a sideways calibration row.
+            b.click('#camera')
+            b.evaluate('makePortrait()')
+            paint(b,8)
+            b.click('#camera')
+            b.click('#turnCamera')
+            assert b.evaluate('rotated && !profile && videoSize().join() === "1920,1080"')
+            b.get_by_text('Снять ряд',exact=True).click()
+            b.get_by_text('Сохранить ряд',exact=True).click()
+            paint(b,2)
+            for width,height in ((412,915),(844,390),(412,915)):
+                b.set_viewport_size(dict(width=width,height=height))
+                b.click('#chooseField')
+                b.locator('#stage').scroll_into_view_if_needed()
+                b.wait_for_timeout(120)
+                box=b.locator('#stage').bounding_box()
+                media=b.locator('video').bounding_box()
+                assert abs(box['width']/box['height']-16/9)<.02
+                assert all(abs(media[k]-box[k])<1.5 for k in box),(media,box)
+                assert b.evaluate('getComputedStyle(video).objectFit==="contain"')
+                for u,v in ((.9,.8),(.15,.1)):
+                    b.touchscreen.tap(box['x']+box['width']*u,box['y']+box['height']*v)
+                assert b.evaluate('!editing.start')
+                assert b.evaluate("editing.draft.every((v,i)=>Math.abs(v-[15,10,10,20][i])<1.1)")
+                b.click('#cancelField')
+            def background(page,hidden):
+                page.evaluate("""hidden=>{
+                  Object.defineProperty(document,'hidden',{value:hidden,configurable:true});
+                  document.dispatchEvent(new Event('visibilitychange'))
+                }""",hidden)
+                page.wait_for_timeout(300)
+            background(b,True)
+            assert b.evaluate("tracks.every(t=>t.readyState==='ended')")
+            background(b,False)
+            assert b.evaluate("live && rotated && tracks.filter(t=>t.readyState==='live').length===1")
+            if os.getenv('CAMERA_SOAK'):
+                import statistics
+                import time
+                a.select_option('#house','20')
+                requests=[]
+                a.on('request',lambda r:requests.append(1) if r.url.endswith('/scan') else None)
+                start=time.monotonic()
+                times=[]
+                for i in range(75):
+                    if i%10==0:
+                        a.set_viewport_size(dict(width=844,height=390) if i%20 else dict(width=390,height=844))
+                    if i and i%20==0:
+                        a.click('#camera')
+                        a.click('#camera')
+                        expect(a.locator('video')).to_be_visible()
+                    a.wait_for_timeout(2350)
+                    assert len(requests)==i
+                    a.click('#actions .primary')
+                    expect(a.locator('#sum')).to_have_text('76')
+                    assert a.evaluate("tracks.filter(t=>t.readyState==='live').length===1")
+                    times.append(a.evaluate('result.latency'))
+                    a.click('#actions button:first-child')
+                    if (i+1)%15==0:
+                        print(i+1,'scans, median',statistics.median(times[-15:]),flush=True)
+                assert len(requests)==len(times)
+                print('Seconds, p50, p95, max',round(time.monotonic()-start),
+                      statistics.median(times),sorted(times)[71],max(times),flush=True)
+            # Rapid retry must not be rejected by the operator rate limiter.
+            a.select_option('#house','20')
+            a.click('#actions .primary')
+            expect(a.locator('#sum')).to_have_text('76')
+            a.click('#actions button:first-child')
             def review(page,turn):
                 page.click(f'[data-turn="{turn}"]')
                 page.select_option('#house','20')
@@ -176,6 +324,9 @@ def test():
                 a.click('#actions .primary')
             review(a,3)
             review(b,3)
+            background(b,True)
+            background(b,False)
+            assert b.evaluate("mode==='review' && result && sum(counts)===76 && !stream")
             for page in [a,b]:
                 page.evaluate("document.querySelector('dialog .primary').click()")
             for page in [a,b]:
@@ -197,7 +348,10 @@ def test():
                     joined.read()
                     headers={'Origin':PHONE,'X-Newcoins':'operator','Cookie':cookie.split(';')[0]}
                     conn.request('POST','/desk',headers=headers)
-                    event=json.loads(conn.getresponse().read())['desk']['event']
+                    pending=json.loads(conn.getresponse().read())
+                    assert pending['desk'] is None
+                    event=owner()['shift']
+                    owner('allow',device=pending['device'],shift=event)
                 else:
                     conn=http.client.HTTPConnection('127.0.0.1',18439,timeout=6)
                     event='fake-only'
@@ -212,6 +366,11 @@ def test():
             with ThreadPoolExecutor(2) as pool:
                 assert sorted(pool.map(race,[False,True]))==['duplicate','sent']
             assert (folder/'app'/'sent').read_text().splitlines().count('2 22')==1
+            label=a.evaluate('deviceLabel')
+            desktop.get_by_text('Отозвать '+label,exact=True).click()
+            desktop.get_by_text('Подтвердить '+label,exact=True).wait_for()
+            assert a.evaluate('async()=>!(await operatorDesk())')
+            a.wait_for_timeout(300)
             desktop.get_by_text('Закрыть смену для телефонов',exact=True).click()
             desktop.get_by_text('Открыть смену для телефонов',exact=True).wait_for()
             assert a.evaluate('async()=>!(await operatorDesk())')
@@ -221,8 +380,32 @@ def test():
             a.reload()
             a.wait_for_selector('#camera')
             assert a.evaluate("!!read('profile:cam:rear') && read('area:cam:rear')[0]===2")
+            a.click('#settings')
+            a.check('#reduced')
+            a.click('dialog .primary')
+            paint(a,8)
+            a.click('#camera')
+            a.get_by_text('Снять ряд',exact=True).wait_for()
+            assert a.evaluate("reduced && !profile && !!read('profile:cam:rear')")
+            paint(a,8)
+            a.get_by_text('Снять ряд',exact=True).click()
+            a.get_by_text('Сохранить ряд',exact=True).click()
+            paint(a,2)
+            # Simulate a hung scan, release the busy state, then submit a fresh frame.
+            a.evaluate('''()=>{
+                const original=window.fetch;
+                window.fetch=(path,options)=>{
+                  if(path!=='/scan')return original(path,options);
+                  window.fetch=original;
+                  return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(Error('Cancelled'))))
+                }
+            }''')
+            a.get_by_text('Посчитать',exact=True).click()
+            expect(a.locator('#message')).to_contain_text('Нет ответа кассы',timeout=19000)
+            a.get_by_text('Посчитать',exact=True).click()
+            expect(a.locator('#sum')).to_have_text('76')
             browser.close()
-            print('TLS verified, restart, shared code, two isolated Chrome contexts, synthetic stream, range, 3 rounds, duplicate and revocation OK')
+            print('TLS verified, restart, shared code, two isolated browser contexts, synthetic stream, range, 3 rounds, duplicate and revocation OK')
         finally:
             stop(proc)
 

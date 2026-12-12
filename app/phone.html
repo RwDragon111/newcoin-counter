@@ -9,9 +9,9 @@
 <main>
 <form id="join">
   <h1>Подключиться к кассе</h1>
-  <p>Введите код из окна запуска на компьютере.</p>
+  <p>Введите код из четырёх цифр из меню «Настройка» на компьютере.</p>
   <label for="pin">Код подключения</label>
-  <input id="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" placeholder="00000000">
+  <input id="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" placeholder="••••">
   <button class="hot">Подключиться</button>
   <p class="small">Только для доверенной сети Wi-Fi. Камера в реальном времени и запись в Google доступны только через HTTPS. Фото передаются на компьютер по HTTP без шифрования. Касса не сохраняет снимки.</p>
 </form>

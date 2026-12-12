@@ -1,5 +1,6 @@
 """Offline synthetic checkout, two separate phone contexts. Never contacts Google."""
 import io
+import json
 import os
 import re
 import subprocess as sp
@@ -141,7 +142,12 @@ def test():
             finish(proc)
         proc=launch(True)
         try:
-            code=re.search(r"(\d{8})\s*$",proc.stdout.readline()+proc.stdout.readline()).group(1)
+            proc.stdout.readline()
+            proc.stdout.readline()
+            req=Request(LOCAL+'/shift',data=b'{"op":"status"}',
+                        headers={'Origin':LOCAL,'X-Newcoins':'owner','Content-Type':'application/json'})
+            code=json.load(urlopen(req,timeout=5))['code']
+            assert len(code)==4
             mobile(browser,code,390,844)
             mobile(browser,code,412,915)
         finally:

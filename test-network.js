@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {selectLAN, phones, options} from './server.js';
+import {selectLAN, phones, options, pinWindow, formatPin} from './server.js';
 
 const net={internal:false,address:'192.168.0.20',netmask:'255.255.255.0',cidr:'192.168.0.20/24'};
 test('explicit private interfaces only',()=>{
@@ -59,6 +59,20 @@ test('pairing, origin, expiry, isolation and bounded uploads',async t=>{
   now+=900001;
   assert.equal((await post('/field',jpg,b)).status,401);
   assert.equal((await post('/pair',token)).status,200);
-  for(let i=0;i<5;i++)assert.equal((await post('/pair','00000000')).status,401);
+  assert.match(pin,/^\d{4}$/);
+  const wrong=pin==='0000'?'0001':'0000';
+  for(let i=0;i<3;i++)assert.equal((await post('/pair',wrong)).status,401);
   assert.equal((await post('/pair',pin)).status,429);
+});
+
+test('leading zero, per-client and shared windows',()=>{
+  assert.equal(formatPin(9),'0009');
+  const allow=pinWindow();
+  for(let i=0;i<3;i++)assert.ok(allow(1,'one',true));
+  assert.equal(allow(2,'one',false),false);
+  assert.ok(allow(2,'other',false));
+  assert.ok(allow(300001,'one',false));
+  for(let i=0;i<5;i++)assert.ok(allow(300002,'other'+i,true));
+  assert.equal(allow(300003,'new',false),false);
+  assert.ok(allow(900003,'new',false))
 });

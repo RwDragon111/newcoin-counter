@@ -2,10 +2,11 @@
 const operator=location.protocol==='https:';
 const operatorHeaders={'X-Newcoins':'operator'};
 const devicePrivacy='Кадры обрабатываются на ноутбуке по Wi-Fi';
+let deviceLabel='';
 async function operatorDesk(){
  const res=await fetch('/desk',{method:'POST',headers:operatorHeaders});
  if(!res.ok)throw Error();
- return (await res.json()).desk
+ const data=await res.json();deviceLabel=data.device;return data.desk
 }
 async function operatorMenu(){
  const body=dialog('Режим кассира','');
@@ -21,7 +22,8 @@ async function operatorMenu(){
  },false,body);
  try{
    const current=await operatorDesk();
-   if(!current){info.textContent='Для записи откройте смену на ноутбуке в настройках и зайдите в это меню снова.';return}
+   if(!current){info.textContent='Телефон '+deviceLabel+'. Откройте смену на ноутбуке и подтвердите этот телефон в настройках.';
+     action('Проверить доступ',operatorMenu,false,body);return}
    info.textContent='Открыта смена · '+current.title;
    action('Google Таблица',()=>chooseDesk(current),true,body)
  }catch{info.textContent='Обновите страницу и проверьте подключение к кассе.'}
@@ -32,20 +34,30 @@ async function ownerControls(body){
    const flags=await (await fetch('/ping')).json();
    if(!flags.operators||!body.isConnected||!modal.open||!$('#markers'))return;
    const group=document.createElement('section');body.prepend(group);
-   const update=async op=>{
+   const update=async (op,device,shift)=>{
      group.replaceChildren();
      const info=document.createElement('p');group.append(info);
      info.textContent='Проверяем доступ телефонов…';
      try{
        const response=await fetch('/shift',{method:'POST',headers:{'Content-Type':'application/json','X-Newcoins':'owner'},
-         body:JSON.stringify({op,event:desk?.event,title:desk?.title})});
+         body:JSON.stringify({op,device,shift,event:desk?.event,title:desk?.title})});
        const data=await response.json();
        if(!response.ok){info.textContent=data.error;return}
-       info.textContent=data.open?'Кассиры с кодом могут записывать чеки в «'+data.title+'».':
-         desk?'Разрешить всем кассирам с кодом запись в «'+desk.title+'» после их подтверждения?':
+       const pin=document.createElement('strong');
+       pin.id='pairingCode';pin.textContent='Код телефона · '+data.code;group.prepend(pin);
+       if(!data.secure){info.textContent='Режим фото без записи в таблицу.';return}
+       info.textContent=data.open?'Смена «'+data.title+'». Сверьте номер на экране телефона перед допуском.':
+         desk?'Разрешить подтверждённым телефонам запись в «'+desk.title+'» после их подтверждения?':
           'Смена закрыта. Для доступа телефонов выберите Google Таблицу и лист.';
        if(data.open)action('Закрыть смену для телефонов',()=>update('close'),false,group);
-       else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group)
+       else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group);
+       if(data.open){
+         action('Обновить телефоны',()=>update('status'),false,group);
+         for(const {label,allowed} of data.devices){
+           action((allowed?'Отозвать ':'Подтвердить ')+label,
+             ()=>update(allowed?'revoke':'allow',label,data.shift),false,group)
+         }
+       }
      }catch{info.textContent='Проверьте состояние смены на ноутбуке.'}
    };
    await update('status')

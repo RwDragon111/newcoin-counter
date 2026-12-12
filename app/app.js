@@ -10,7 +10,9 @@ function write(key,value){
 const blank=()=>[0,0,0,0,0], sum=a=>a.reduce((s,n,i)=>s+n*values[i],0);
 let counts=blank(), original=blank(), stream, frame, blob, result, profile, source='', mode='idle', busy=false;
 let edits=[], selected=read('device',''), marked=read('markers',false), needCheck=false, live=false;
-const key=()=> 'profile:'+source;
+let reduced=operator&&read('reduced',false);
+const cameraSlot=()=>source+(rotated?':ccw':'')+(reduced&&isCam()?':720':'');
+const key=()=> 'profile:'+cameraSlot();
 const isCam=()=>source.startsWith('cam:');
 const hasMarks=()=>isCam()&&marked;
 const logKey=()=>source==='demo'?'demo-log':'log';
@@ -44,10 +46,10 @@ function totals(){
 }
 $('#account').onclick=accounts;
 configureDesk();
-const zoneKey=()=> (hasMarks()?'area:plate:':'area:')+source;
+const zoneKey=()=> (hasMarks()?'area:plate:':'area:')+cameraSlot();
 const zone=()=>isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null;
 function outline(offsets=editing?.draft??zone()){
-  const w=live?video.videoWidth:frame?.width,h=live?video.videoHeight:frame?.height;
+  const [w,h]=live?videoSize():[frame?.width,frame?.height];
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
   showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,result?.coins.some(edgeCoin))
 }
@@ -89,7 +91,8 @@ function setEditor(open){
 }
 function beginField(){
   if(fieldError())return;
-  editing={key:zoneKey(),width:live?video.videoWidth:frame.width,height:live?video.videoHeight:frame.height};
+  const [width,height]=live?videoSize():[frame.width,frame.height];
+  editing={key:zoneKey(),width,height};
   setEditor(true);resetField()
 }
 function endField(){
@@ -128,7 +131,7 @@ saveField.onclick=()=>{
 };
 function fieldPoint(event){
   // The bitmap is already oriented by the browser. Exclude object-fit:contain bars.
-  const box=(live?video:canvas).getBoundingClientRect();
+  const box=stage.getBoundingClientRect();
   const {width:w,height:h}=editing;
   const scale=Math.min(box.width/w,box.height/h);
   const x=(event.clientX-box.left-box.width/2)/scale+w/2;
@@ -165,7 +168,10 @@ function pointField(event){
 stage.addEventListener('click',pointField,true);
 stage.addEventListener('pointermove',pointField);
 video.addEventListener('resize',()=>{
-  if(editing&&live&&(video.videoWidth!==editing.width||video.videoHeight!==editing.height)){
+  if(!live)return;
+  describeCamera();
+  const [w,h]=videoSize();
+  if(editing&&(w!==editing.width||h!==editing.height)){
     endField();notice('Размер кадра изменился. Выберите поле ещё раз.',true)
   }else outline()
 });
@@ -191,44 +197,155 @@ function render(){
   totals();updateDesk();
   choose.title=fieldError()||'Задать границы подсчёта двумя щелчками';
   choose.disabled=!!fieldError();
-  if(editing)$('#camera').disabled=$('#photo').disabled=true
+  if(editing||operator&&['setup','review'].includes(mode))$('#camera').disabled=$('#photo').disabled=true;
+  if(operator&&['setup','review'].includes(mode))$('#settings').disabled=true;
+  turn.disabled=busy||sending||!!editing;
+  if(!live)turn.hidden=true;
+  else describeCamera()
 }
 function ready(){
   if(mode==='done'&&source==='photo'&&desk)stop();
   result=null;counts=blank();edits=[];needCheck=false;mode='idle';$('#timer').textContent='';
+  if(suspended){resumeIfNeeded();return}
   live=!!stream;video.hidden=!live;canvas.hidden=live||!frame;$('#empty').hidden=live||!!frame;
   if(!live&&frame)draw();
-  if(live)state('Камера включена');
+  if(live){
+    state('Камера включена');
+    if(video.paused)video.play().catch(()=>{if(live)notice('Включите камеру заново.',true)})
+  }
   notice(!source?'Включите камеру или выберите фото с рядом монет.':
     !profile?'Разложите 1, 2, 5, 10 и 20 в один ряд с зазорами. Снимите ряд.':
     source==='demo'?'Учебный кадр. Записи сохраняются отдельно.':
     isCam()?'Выложите монеты в один слой с промежутками.':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
   render()
 }
+let rotated=false, suspended=false, cameraEpoch=0;
+const turn=$('#turnCamera');
+const rotationKey=()=> 'portraitTurn:'+source;
+function videoSize(){
+  return rotated?[video.videoHeight,video.videoWidth]:[video.videoWidth,video.videoHeight]
+}
+function layoutVideo(){
+  if(!operator)return;
+  video.classList.toggle('turned',rotated);
+  video.style.width=rotated?stage.clientHeight+'px':'';
+  video.style.height=rotated?stage.clientWidth+'px':''
+}
+if(operator)new ResizeObserver(layoutVideo).observe(stage);
+function describeCamera(){
+  if(!operator||!live||!stream)return;
+  const [w,h]=videoSize();
+  const changed=profile&&(profile.resolution[0]!==w||profile.resolution[1]!==h);
+  state((changed?'Кадр изменился · ':'Камера · ')+w+' × '+h);
+  turn.hidden=video.videoWidth>=video.videoHeight&&!rotated;
+  turn.textContent=rotated?'Вернуть поворот':'Повернуть ↶';
+  if(changed)notice('Изменился размер или поворот. Верните прежнее положение либо снимите новый ряд.',true)
+}
+function readCameraProfile(){
+  profile=read(key());
+  if(!!profile?.marks!==marked)profile=null
+}
+turn.onclick=()=>{
+  if(!live||busy||editing||!operator)return;
+  if(!write(rotationKey(),!rotated))return;
+  rotated=!rotated;
+  readCameraProfile();layoutVideo();ready();
+  notice(profile?'Восстановлены профиль и поле этого поворота.':'Выложите горизонтальный ряд и сохраните калибровку для этого поворота.')
+};
+function releaseCamera(){
+  cameraEpoch++;
+  stream?.getTracks().forEach(t=>{t.onended=null;t.stop()});
+  stream=null;video.pause();video.srcObject=null;live=false;
+  turn.hidden=true
+}
+function pauseInBackground(){
+  if(!operator||!stream)return;
+  if(editing)endField();
+  suspended=true;
+  releaseCamera();
+  if(!result)state('Камера на паузе')
+}
+function resumeIfNeeded(){
+  if(!suspended||busy||document.hidden||mode!=='idle'||result)return;
+  suspended=false;openCamera()
+}
+if(operator){
+  document.addEventListener('visibilitychange',()=>document.hidden?pauseInBackground():resumeIfNeeded());
+  window.addEventListener('pagehide',pauseInBackground);
+  window.addEventListener('pageshow',resumeIfNeeded)
+}
 function stop(){
   if(editing)endField();
-  stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;frame=blob=null;
+  suspended=false;releaseCamera();
+  rotated=false;layoutVideo();
+  if(frame){frame.width=frame.height=0;frame=null}
+  canvas.width=canvas.height=0;blob=null;
   source='';profile=null;state('Камера выключена')
+}
+function deadline(promise,ms,message){
+  let timer;
+  return Promise.race([promise,new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error(message)),ms)
+  })]).finally(()=>clearTimeout(timer))
 }
 async function openCamera(){
   if(busy)return;
   if(stream){stop();ready();return}
   stop();busy=true;ready();state('Подключение…');
+  const epoch=cameraEpoch;
   try{
     const constraints={width:{ideal:1920},height:{ideal:1080}};
     if(selected)constraints.deviceId={exact:selected};
     else if(operator)constraints.facingMode={ideal:'environment'};
-    stream=await navigator.mediaDevices.getUserMedia({video:constraints,audio:false});
+    if(operator){
+      // Cap the preview frame rate, keeping the capture pixels for measurement.
+      const limit=reduced?1280:1920;
+      constraints.frameRate=reduced?{ideal:12,max:15}:{ideal:15,max:18};
+      constraints.width={ideal:limit,max:limit};
+      constraints.height={ideal:reduced?720:1080,max:limit}
+    }
+    const acquire=async()=>{
+      try{return await navigator.mediaDevices.getUserMedia({video:constraints,audio:false})}
+      catch(e){
+        if(!operator||e.name!=='OverconstrainedError'||epoch!==cameraEpoch)throw e;
+        constraints.frameRate={ideal:reduced?12:15};
+        return navigator.mediaDevices.getUserMedia({video:constraints,audio:false})
+      }
+    };
+    const opening=acquire().then(s=>{
+      if(epoch!==cameraEpoch||operator&&document.hidden){
+        s.getTracks().forEach(t=>t.stop());throw Error('Камера на паузе.')
+      }
+      return s
+    });
+    stream=await deadline(opening,20000,'Нет ответа камеры.');
     const t=stream.getVideoTracks()[0];
-    source='cam:'+(operator?(t.getSettings().deviceId||t.getSettings().facingMode||'default'):t.getSettings().deviceId);profile=read(key());
-    if(!!profile?.marks!==marked)profile=null;
-    video.srcObject=stream;await video.play();
-    t.onended=()=>{if(!live&&result){stream=null;state('Камера отключена');render();return}
-      stop();ready();notice('Камера отключилась. Подключите её снова.',true)};
+    source='cam:'+(operator?(t.getSettings().deviceId||t.getSettings().facingMode||'default'):t.getSettings().deviceId);
+    video.srcObject=stream;
+    await deadline(video.play(),8000,'Нет изображения.');
+    if(epoch!==cameraEpoch)return;
+    rotated=operator&&video.videoHeight>video.videoWidth&&read(rotationKey(),false);
+    readCameraProfile();layoutVideo();
+    t.onended=()=>{
+      if(epoch!==cameraEpoch)return;
+      if(result){releaseCamera();suspended=true;state('Камера отключена');render();return}
+      stop();ready();notice('Камера отключилась. Подключите её снова.',true)
+    };
     ready()
   }catch(e){
+    if(epoch!==cameraEpoch)return;
     stop();ready();notice(e.name==='NotAllowedError'?'Разрешите доступ к камере в браузере.':'Камера недоступна. Закройте другие приложения или выберите другую камеру в настройках.',true)
-  }finally{busy=false;render()}
+  }finally{busy=false;render();resumeIfNeeded()}
+}
+function captureFrame(){
+  const [width,height]=videoSize();
+  if(!frame)frame=document.createElement('canvas');
+  if(frame.width!==width)frame.width=width;
+  if(frame.height!==height)frame.height=height;
+  const g=frame.getContext('2d');
+  g.save();
+  if(rotated){g.translate(0,height);g.rotate(-Math.PI/2)}
+  g.drawImage(video,0,0);g.restore();blob=null
 }
 async function loadPicture(file,kind){
   const picture=await createImageBitmap(file);
@@ -252,7 +369,9 @@ $('#file').onchange=async e=>{
   if(file)try{await loadPicture(file,'photo')}catch{notice('Не удалось открыть файл. Используйте JPG или PNG.',true)}
 };
 function draw(){
-  canvas.width=frame.width;canvas.height=frame.height;ctx.drawImage(frame,0,0);
+  if(canvas.width!==frame.width)canvas.width=frame.width;
+  if(canvas.height!==frame.height)canvas.height=frame.height;
+  ctx.drawImage(frame,0,0);
   if(!result)return;
   const fit=Math.min($('#stage').clientWidth/canvas.width,$('#stage').clientHeight/canvas.height);
   const scale=Math.max(1,.78/fit);
@@ -269,28 +388,39 @@ function draw(){
     ctx.textBaseline='middle';ctx.fillText(c.value||'?',c.x,c.y)
   })
 }
+let nextUploadAt=0;
 async function scan(setup,empty=false){
   if(busy||!source||sending||editing)return;
   if(!setup&&!empty&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
+  if(isCam()&&!stream){notice('Подключите камеру заново.',true);return}
+  const controller=new AbortController();
   const start=performance.now();busy=true;render();
   try{
     if(stream){
       if(video.readyState<2||!video.videoWidth)throw Error('Дождитесь кадра с камеры.');
-      frame=document.createElement('canvas');frame.width=video.videoWidth;frame.height=video.videoHeight;
-      frame.getContext('2d').drawImage(video,0,0);blob=null
+      captureFrame()
     }
     if(operator&&isCam()&&profile&&!setup&&(profile.resolution[0]!==frame.width||profile.resolution[1]!==frame.height))
       throw Error('Верните исходную ориентацию телефона или выберите «Новый ряд» в настройках.');
-    const data=blob||await new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95));
+    const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95)),5000,'Кадр не готов. Повторите снимок.');
+    if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
     const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks()};
-    const response=await fetch(operator?'/scan':'/detect',{method:'POST',headers:{'X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},body:data});
-    const info=await response.json();
-    if(!response.ok)throw Error(info.error);
+    const request=async()=>{
+      // Capture immediately, but respect the 250 ms interval on the operator socket.
+      const wait=nextUploadAt-performance.now();
+      if(operator&&wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+      const response=await fetch(operator?'/scan':'/detect',{signal:controller.signal,method:'POST',headers:{'X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},body:data});
+      if(operator)nextUploadAt=performance.now()+260;
+      const info=await response.json();
+      if(!response.ok)throw Error(info.error);
+      return info
+    };
+    const info=await deadline(request(),15000,'Нет ответа кассы за 15 секунд. Проверьте Wi-Fi и повторите снимок.');
     if(empty){
       notice(info.note+' Яркость '+info.range.join('–')+' из 255.',true);
       return
     }
-    result=info;live=false;video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
+    result=info;live=false;if(operator&&stream)video.pause();video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
     state(setup?'Сверка ряда':source==='demo'?'Учебный чек':'Проверка кадра');
     if(setup){
       notice('Сверьте все пять подписей на кадре. '+(result.profile.learned?'Сохранить оборотную сторону?':'Оранжевые контуры вне ряда не войдут в профиль.'))
@@ -308,7 +438,7 @@ async function scan(setup,empty=false){
     $('#timer').textContent=result.latency+' мс'
   }catch(e){
     notice(e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
-  }finally{busy=false;render()}
+  }finally{controller.abort();busy=false;render();resumeIfNeeded()}
 }
 async function saveProfile(){
   const next={...result.profile};
@@ -374,6 +504,12 @@ $('#settings').onclick=async()=>{
   '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
   '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
+  if(operator&&mode==='idle'){
+    const row=document.createElement('label');
+    row.innerHTML='<input type="checkbox" id="reduced"> Снизить нагрузку · до 1280 × 720, около 12 кадров/с. Потребуется отдельный ряд.';
+    devices.parentElement.after(row);
+    $('#reduced').checked=reduced
+  }
   if(!fieldError()){
     action('Отступы рабочей зоны',()=>{modal.close();beginField()},false,body)
   }else{
@@ -381,7 +517,9 @@ $('#settings').onclick=async()=>{
   }
   if(live)action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
-    const changed=selected!==devices.value||marked!==marks.checked;
+    const next=$('#reduced')?.checked??reduced;
+    const changed=selected!==devices.value||marked!==marks.checked||next!==reduced;
+    if(next!==reduced){if(!write('reduced',next))return;reduced=next}
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
     modal.close();if(changed&&stream){stop();openCamera()}
   },true,body);

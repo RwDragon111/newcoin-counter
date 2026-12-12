@@ -97,12 +97,22 @@ export function desktop(call,close,shift=null){
 
 // The owner opens one shift from loopback. Only a random shift handle reaches operators.
 // All clients ultimately submit to the same locked SQLite outbox in Ledger.submit().
-export function shiftGate(call){
+export function shiftGate(call,secure=true){
+  let pairing=null;
+  function bind(code,sessions,prune){pairing={code,sessions,prune}}
+  const permitted=s=>!!active&&s.grant===active.desk.event&&pairing.sessions.get(s.token)===s;
   let active=null;
   let revision=0;
   const close=()=>{revision++;active=null};
   async function owner(input){
-    if(input.op==='close')close();
+    if(!pairing)return null;
+    pairing.prune();
+    if(!secure)return input.op==='status'?{code:pairing.code,secure:false}:null;
+    if(input.op==='allow'||input.op==='revoke'){
+      const device=[...pairing.sessions.values()].find(s=>s.label===input.device);
+      if(!device||!active||input.shift!==active.desk.event)return null;
+      device.grant=input.op==='allow'?active.desk.event:null
+    }else if(input.op==='close')close();
     else if(input.op==='open'){
       const ticket=++revision;
       const reply=await call('/ledger');
@@ -117,7 +127,9 @@ export function shiftGate(call){
         preferences:createHash('sha256').update(info.event).digest('hex')
       }};
     }
-    return {title:active?.desk.title||'',open:!!active}
+    const devices=[...pairing.sessions.values()].map(s=>({label:s.label,allowed:permitted(s)}));
+    return {title:active?.desk.title||'',open:!!active,shift:active?.desk.event,
+      code:pairing.code,secure:true,devices}
   }
   async function submit(entry){
     const shift=active;
@@ -135,7 +147,7 @@ export function shiftGate(call){
     const status=response.status===200?JSON.parse(response.bytes).status:'pending';
     return {status:['sent','conflict','duplicate','offline'].includes(status)?status:'pending'}
   }
-  return {close,owner,submit,current:()=>active?.desk||null}
+  return {close,owner,bind,permitted,submit,current:()=>active?.desk||null}
 }
 
 function operatorOptions(header){
@@ -162,11 +174,12 @@ function operatorPage(res,path,session){
   if(!operatorFiles.has(path))return reject(res,404);
   return reply(res,200,...operatorFiles.get(path))
 }
-async function operatorAction(req,res,call,shift){
+async function operatorAction(req,res,call,shift,s){
   if(req.headers['x-newcoins']!=='operator')return reject(res);
-  if(req.url==='/desk')return reply(res,200,{desk:shift.current()});
+  if(req.url==='/desk')return reply(res,200,{device:s.label,desk:shift.permitted(s)?shift.current():null});
   if(req.url==='/sale'&&req.headers['content-type']===json){
     const entry=JSON.parse(await read(req,4096));
+    if(!shift.permitted(s))return reject(res,422,'Телефон не подтверждён для этой смены.');
     const result=await shift.submit(entry);
     return result?reply(res,200,result):reject(res,422,'Смена закрыта или чек недействителен.')
   }
@@ -179,12 +192,29 @@ async function operatorAction(req,res,call,shift){
   const {coins,profile,marks,note,level,ms,objects,range}=JSON.parse(out.bytes);
   return reply(res,200,{coins,profile,marks,note,level,ms,objects,range})
 }
+// Small rolling window, shared across all clients and all attempts in this process.
+export function pinWindow(){
+  let failures=[];
+  return (now,peer,failed)=>{
+    failures=failures.filter(f=>now-f.at<600000);
+    if(failures.length>=8||failures.filter(f=>f.peer===peer&&now-f.at<300000).length>=3)return false;
+    if(failed)failures.push({peer,at:now});
+    return true
+  }
+}
+export const formatPin=n=>String(n).padStart(4,'0');
 export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
   const host=net.address+':'+phonePort;
   const origin=(tls?'https://':'http://')+host;
   const sessions=new Map();
-  const code=String(randomInt(10000000,100000000));
-  let attempts=0,pause=0,busy=0;
+  const code=formatPin(randomInt(10000));
+  const permitted=pinWindow();
+  let busy=0;
+  function prune(){
+    const now=clock();
+    for(const [key,s] of sessions)if(now>=s.until||now-s.last>=(tls?3600000:900000))sessions.delete(key);
+  }
+  shift?.bind(code,sessions,prune);
   show(origin,code);
   const cookie='__Host-newcoins=';
   const flags='; Path=/; Secure; HttpOnly; SameSite=Strict';
@@ -193,7 +223,7 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
     if(!isIPv4(peer)||(!privateIP(peer)&&!net.internal)||((number(peer)^number(net.address))&number(net.netmask))!==0||
        req.headers.host!==host||req.headers.origin&&req.headers.origin!==origin)return reject(res);
     res.setHeader('Permissions-Policy','camera='+(tls?'(self)':'()')+', microphone=(), geolocation=()');
-    for(const [key,s] of sessions)if(now>=s.until||now-s.last>=(tls?3600000:900000))sessions.delete(key);
+    prune();
     const id=tls?(req.headers.cookie||'').split(/;\s*/).find(c=>c.startsWith(cookie))?.slice(cookie.length):req.headers['x-session'];
     const previous=sessions.get(id);
     const s=previous?.peer===peer?previous:null;
@@ -204,15 +234,16 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
     if(req.method!=='POST'||req.headers.origin!==origin)return reject(res);
     if(req.url==='/pair'){
       if(req.headers['content-type']!=='text/plain')return reject(res);
-      const input=await read(req,8);
-      if(clock()<pause||sessions.size>=8)return reject(res,429,'Лимит подключений. Попробуйте позже.');
-      if(input.length!==8||!timingSafeEqual(input,Buffer.from(code))){
-        if(++attempts>=5){pause=clock()+60000;attempts=0}
-        return reject(res,401,'Проверьте код в окне запуска.');
-      }
+      const input=await read(req,4);
+      const correct=input.length===4&&timingSafeEqual(input,Buffer.from(code));
+      if(!permitted(clock(),peer,!correct)||sessions.size>=8)
+        return reject(res,429,'Лимит входов. Проверьте код на ноутбуке и подождите до 10 минут.');
+      if(!correct)return reject(res,401,'Проверьте код в настройках кассы на ноутбуке.');
+      let label;
+      do{label=randomBytes(4).toString('hex').toUpperCase()}while([...sessions.values()].some(d=>d.label===label));
       const token=randomBytes(32).toString('hex');
       if(s)sessions.delete(id);
-      sessions.set(token,{peer,last:clock(),until:clock()+(tls?28800000:3600000),profile:null,working:false});
+      sessions.set(token,{token,label,peer,last:clock(),until:clock()+(tls?28800000:3600000),profile:null,working:false});
       if(tls)res.setHeader('Set-Cookie',cookie+token+flags);
       return reply(res,200,tls?{ok:true}:{id:token});
     }
@@ -226,7 +257,7 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       if(!['/scan','/sale','/desk'].includes(req.url))return reject(res);
       if(s.working||busy>=4||now-(s[req.url]||0)<250)return reject(res,429,'Подождите секунду.');
       s.working=true;s[req.url]=s.last=now;busy++;
-      try{return await operatorAction(req,res,call,shift)}
+      try{return await operatorAction(req,res,call,shift,s)}
       finally{s.working=false;busy--}
     }
     if(!['/field','/row','/count'].includes(req.url)||req.headers['content-type']!=='image/jpeg')return reject(res);
@@ -304,7 +335,7 @@ export async function start(net,tls=null){
     function call(path,body,headers){
       return new Promise((resolve,reject)=>{
         const request=http.request({hostname:local,port:backendPort,path,agent,
-          method:body?'POST':'GET',signal:AbortSignal.timeout(45000),
+          method:body?'POST':'GET',signal:AbortSignal.timeout(path==='/detect'?14000:45000),
           headers:{...headers,Origin:inner,'X-Internal':key,...(body?{'Content-Length':body.length}:{})}
         },async response=>{
           try{
@@ -320,12 +351,12 @@ export async function start(net,tls=null){
     const listen=async(s,address,port)=>{
       servers.push(s);s.listen(port,address);await once(s,'listening');
     };
-    const shift=tls?shiftGate(call):null;
+    const shift=net?shiftGate(call,!!tls):null;
     await listen(desktop(call,close,shift),local,port);
     console.log('Касса  http://127.0.0.1:17839   ·   Ctrl+C для выхода');
     if(net){
       let pending;
-      const display=(url,pin)=>{pending='Телефон  '+url+'   ·   Код до перезапуска  '+pin};
+      const display=url=>{pending='Телефон  '+url+'   ·   Код в меню «Настройка» на ноутбуке'};
       await listen(phones(net,call,display,Date.now,tls,shift),net.address,phonePort);
       console.log(tls?'HTTPS · Для записи откройте смену в настройках на ноутбуке.':'HTTP без шифрования. Только фото в доверенной частной сети.');
       console.log(pending);
