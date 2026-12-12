@@ -66,6 +66,21 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, sync_playwrig
     until("mode==='setup'")
     click('#actions .primary')
     assert page.evaluate('profile.learned')
+    # Pick opposite corners on the perspective-corrected sheet in live video.
+    click('#chooseField')
+    for uv in [[.86,.84],[.12,.18]]:
+        x,y=page.evaluate('''([u,v])=>{
+            const [x,y]=projectSheet(profile.marks,u,v);
+            const p=new DOMPoint(x,y).matrixTransform(document.querySelector('#field').getScreenCTM());
+            return [p.x,p.y]
+        }''',uv)
+        page.mouse.click(x,y)
+    assert np.allclose(page.evaluate('editing.draft'),[12,18,14,16],atol=.5)
+    click('#saveField')
+    assert page.evaluate('zone()[0]>11 && profile.learned')
+    click('#chooseField')
+    click('#fullField')
+    click('#saveField')
     payloads=[video_frame(pay,g) for g in [.80,.95,1,1.1,1.13]]
     times=[]
     for i in range(25):

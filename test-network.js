@@ -37,7 +37,7 @@ test('pairing, origin, expiry, isolation and bounded uploads',async t=>{
   assert.equal((await post('/pair',pin,'','http://example.org')).status,403);
   const a=await pair(),b=await pair();
   assert.notEqual(a,b);
-  assert.equal((await post('/pair',token)).status,401);
+  assert.equal(pin,token);
   const jpg=Buffer.from([255,216,255,0]);
   assert.equal((await post('/row',jpg)).status,401);
   assert.equal((await post('/row',jpg,a,'null')).status,403);
@@ -58,7 +58,7 @@ test('pairing, origin, expiry, isolation and bounded uploads',async t=>{
   assert.equal((await post('/field',jpg,a)).status,401);
   now+=900001;
   assert.equal((await post('/field',jpg,b)).status,401);
-  assert.equal((await post('/pair',pin)).status,401);
+  assert.equal((await post('/pair',token)).status,200);
   for(let i=0;i<5;i++)assert.equal((await post('/pair','00000000')).status,401);
   assert.equal((await post('/pair',pin)).status,429);
 });

@@ -25,3 +25,6 @@ release-check/
 .DS_Store
 
 !package.json
+*.cer
+*.crt
+*.pfx

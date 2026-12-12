@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/phone.css">
+<title>Ньюкоины · Вход</title></head>
+<body>
+<header><img src="/favicon.svg" width="32" height="32" alt="">Ньюкоины</header>
+<main><form id="join">
+  <h1>Вход кассира</h1>
+  <p>Введите восемь цифр из окна запуска на ноутбуке. Код общий до перезапуска кассы.</p>
+  <label for="pin">Код подключения</label>
+  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off">
+  <button class="hot">Подключиться</button>
+  <p id="msg" role="alert"></p>
+</form></main><script src="/join.js"></script></body></html>

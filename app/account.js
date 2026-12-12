@@ -1,5 +1,60 @@
+// The HTTPS listener serves only the operator surface. Permissions are enforced by Node.
+const operator=location.protocol==='https:';
+const operatorHeaders={'X-Newcoins':'operator'};
+const devicePrivacy='Кадры обрабатываются на ноутбуке по Wi-Fi';
+async function operatorDesk(){
+ const res=await fetch('/desk',{method:'POST',headers:operatorHeaders});
+ if(!res.ok)throw Error();
+ return (await res.json()).desk
+}
+async function operatorMenu(){
+ const body=dialog('Режим кассира','');
+ action('Просто посчитать',()=>chooseDesk(null),!desk,body);
+ const info=document.createElement('p');body.append(info);
+ info.textContent='Проверяем смену…';
+ action('Выйти с телефона',async()=>{
+   try{
+     const res=await fetch('/leave',{method:'POST',headers:operatorHeaders});
+     if(res.ok||res.status===401){stop();location.replace('/');return}
+   }catch{}
+   info.textContent='Не удалось выйти. Проверьте соединение.'
+ },false,body);
+ try{
+   const current=await operatorDesk();
+   if(!current){info.textContent='Для записи откройте смену на ноутбуке в настройках и зайдите в это меню снова.';return}
+   info.textContent='Открыта смена · '+current.title;
+   action('Google Таблица',()=>chooseDesk(current),true,body)
+ }catch{info.textContent='Обновите страницу и проверьте подключение к кассе.'}
+}
+async function ownerControls(body){
+ if(operator)return;
+ try{
+   const flags=await (await fetch('/ping')).json();
+   if(!flags.operators||!body.isConnected||!modal.open||!$('#markers'))return;
+   const group=document.createElement('section');body.prepend(group);
+   const update=async op=>{
+     group.replaceChildren();
+     const info=document.createElement('p');group.append(info);
+     info.textContent='Проверяем доступ телефонов…';
+     try{
+       const response=await fetch('/shift',{method:'POST',headers:{'Content-Type':'application/json','X-Newcoins':'owner'},
+         body:JSON.stringify({op,event:desk?.event,title:desk?.title})});
+       const data=await response.json();
+       if(!response.ok){info.textContent=data.error;return}
+       info.textContent=data.open?'Кассиры с кодом могут записывать чеки в «'+data.title+'».':
+         desk?'Разрешить всем кассирам с кодом запись в «'+desk.title+'» после их подтверждения?':
+          'Смена закрыта. Для доступа телефонов выберите Google Таблицу и лист.';
+       if(data.open)action('Закрыть смену для телефонов',()=>update('close'),false,group);
+       else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group)
+     }catch{info.textContent='Проверьте состояние смены на ноутбуке.'}
+   };
+   await update('status')
+ }catch{}
+}
 let sale=null, desk=null, prefs=null, googleTimer, sending=false;
 const statusText={
+ closed:'Запись отклонена. Проверьте смену на ноутбуке и сверьте чек в журнале.',
+ expired:'Сеанс истёк. Обновите страницу, войдите и повторите из журнала.',
  pending:'В очереди. Повторите из журнала, когда будет связь.',
  sent:'Запись подтверждена таблицей.',
  conflict:'В таблице уже есть запись или изменился дом. Ничего не перезаписано.',
@@ -15,13 +70,13 @@ function selectSale(next){
  $('#checkout').hidden=!desk;
  $('#account').textContent=desk?'Google Таблица ▾':'Просто посчитать ▾';
  $('#sheetButton').hidden=!desk;
- $('#privacy').textContent=desk?'В таблицу отправляются только данные подтверждённого чека':'На этом компьютере · Без отправки в сеть';
+ $('#privacy').textContent=operator?devicePrivacy:desk?'В таблицу отправляются только данные подтверждённого чека':'На этом компьютере · Без отправки в сеть';
  modal.close();
  write('activeDesk',desk?.event||null);
  if(!desk)return;
  $('#sheetButton').textContent=desk.title+' ▾';
  $('#sheetButton').title=desk.title;
- prefs=read('desk:'+desk.event,{turn:1,range:null});
+ prefs=read('desk:'+(desk.preferences||desk.event),{turn:1,range:null});
  if(!desk.turns.includes(prefs.turn))prefs.turn=1;
  fillHouses()
 }
@@ -75,7 +130,7 @@ function configureDesk(){
  $('#house').onchange=()=>{if(mode==='done')ready();else render()};
  $('#rangeButton').onclick=()=>setRangeOpen($('#rangePanel').hidden);
  const save=()=>{
-   write('desk:'+desk.event,prefs);
+   write('desk:'+(desk.preferences||desk.event),prefs);
    if(mode==='done')ready();else render()
  };
  for(const b of document.querySelectorAll('#rounds button'))b.onclick=()=>{
@@ -103,6 +158,14 @@ async function getAccount(op,tab){
  return {state,active}
 }
 async function restoreDesk(){
+ if(operator){
+   if(!read('activeDesk'))return;
+   try{
+     const current=await operatorDesk();
+     if(!busy&&!editing&&!modal.open&&mode==='idle'&&!desk&&current?.event===read('activeDesk'))chooseDesk(current)
+   }catch{}
+   return
+ }
  const event=read('activeDesk');
  if(!event)return;
  try{
@@ -116,6 +179,7 @@ function chooseDesk(active){
  selectSale(active);ready()
 }
 async function accounts(op='status',tab=null){
+ if(operator)return operatorMenu();
  if(typeof op!=='string')op='status';
  clearTimeout(googleTimer);
  const body=dialog('Режим кассы','');
@@ -169,9 +233,10 @@ async function dispatch(entry){
  try{
    const {id,house,turn,date,total,event,counts}=entry;
    if(!desk && event.startsWith('sheet-'))await getAccount('status',null);
-   const res=await fetch('/ledger',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,house,turn,date,total,event,counts})});
+   const res=await fetch(operator?'/sale':'/ledger',{method:'POST',headers:{'Content-Type':'application/json',...(operator?operatorHeaders:{})},body:JSON.stringify({id,house,turn,date,total,event,counts})});
    if(res.ok)status=(await res.json()).status||status;
-   else if(res.status===422)status='mismatch'
+   else if(res.status===422)status=operator?'closed':'mismatch';
+   else if(operator&&res.status===401)status='expired'
  }catch{}
  const rows=read('log',[]),saved=rows.find(r=>r.id===entry.id);
  if(saved){saved.status=status;write('log',rows)}
@@ -188,7 +253,7 @@ function statusRow(article,r){
  if(!r.id)return;
  const p=document.createElement('p');p.textContent=saleTitle(r)+' · '+(statusText[r.status]||statusText.pending);article.append(p);
  const ref=document.createElement('small');ref.textContent='Newcoins '+r.id;article.append(ref);
- if(['pending','offline','mismatch'].includes(r.status))action('Повторить отправку',async e=>{
+ if(['pending','offline','mismatch','expired'].includes(r.status))action('Повторить отправку',async e=>{
    e.target.disabled=true;p.textContent=saleTitle(r)+' · '+await dispatch(r);e.target.remove();updateDesk()
  },false,article)
 }

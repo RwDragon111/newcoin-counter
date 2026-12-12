@@ -1,4 +1,6 @@
 import http from 'node:http';
+import https from 'node:https';
+import {X509Certificate,createHash,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {randomBytes, randomInt} from 'node:crypto';
 import {existsSync, readFileSync} from 'node:fs';
@@ -50,8 +52,8 @@ async function read(req,max){
   if(size!==n)throw RangeError();
   return Buffer.concat(pieces,size);
 }
-function service(fn){
-  const server=http.createServer({maxHeaderSize:16384,requestTimeout:18000,headersTimeout:8000},(req,res)=>{
+function service(fn,tls=null){
+  const server=(tls?https:http).createServer({...tls,minVersion:"TLSv1.2",maxHeaderSize:16384,requestTimeout:18000,headersTimeout:8000},(req,res)=>{
     fn(req,res).catch(e=>e instanceof RangeError?reject(res,413,'Неверный размер файла.'):reject(res,503,'Касса временно недоступна.'));
   });
   server.setTimeout(50000,s=>s.destroy());
@@ -59,7 +61,7 @@ function service(fn){
   return server;
 }
 
-export function desktop(call,close){
+export function desktop(call,close,shift=null){
   const host=local+':'+port;
   const pages=new Set(['/','/app.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger']);
   const limits=new Map([['/detect',12000000],['/ledger',8191],['/google',511]]);
@@ -68,6 +70,11 @@ export function desktop(call,close){
     let path=req.url==='/?test'?'/':req.url;
     const headers={};
     let body;
+    if(shift&&path==='/shift'&&req.method==='POST'&&req.headers.origin==='http://'+host&&
+       req.headers['content-type']===json&&req.headers['x-newcoins']==='owner'){
+      const result=await shift.owner(JSON.parse(await read(req,1024)));
+      return result?reply(res,200,result):reject(res,409,'Сначала выберите подключённый лист с номерами домов.')
+    }
     if(req.method==='GET'&&pages.has(path)){
       if(req.headers.origin&&req.headers.origin!=='http://'+host)return reject(res);
     }else if(req.method==='POST'&&req.headers.origin==='http://'+host){
@@ -81,48 +88,147 @@ export function desktop(call,close){
       body=await read(req,limits.get(path));
       headers['Content-Type']=path==='/detect'?'image/jpeg':json;
     }else return reject(res,404);
+    if(shift&&path==='/google'&&JSON.parse(body).op!=='status')shift.close();
     const result=await call(path,body,headers);
+    if(path==='/ping'&&shift)return reply(res,200,{...JSON.parse(result.bytes),operators:true});
     reply(res,result.status,result.bytes,result.type);
   });
 }
 
-export function phones(net,call,show,clock=Date.now){
-  const host=net.address+':'+phonePort;
-  const sessions=new Map();
-  let code,expires,attempts=0,pause=0,busy=0;
-  function issue(){
-    const previous=code;
-    do{code=String(randomInt(10000000,100000000))}while(code===previous);
-    expires=clock()+180000;
-    attempts=0;
-    show('http://'+host,code);
+// The owner opens one shift from loopback. Only a random shift handle reaches operators.
+// All clients ultimately submit to the same locked SQLite outbox in Ledger.submit().
+export function shiftGate(call){
+  let active=null;
+  let revision=0;
+  const close=()=>{revision++;active=null};
+  async function owner(input){
+    if(input.op==='close')close();
+    else if(input.op==='open'){
+      const ticket=++revision;
+      const reply=await call('/ledger');
+      if(ticket!==revision)return null;
+      const info=JSON.parse(reply.bytes);
+      if(reply.status!==200||!info.enabled||!info.event||info.event!==input.event)return null;
+      const {houses,turns,thirdError}=info;
+      if(!houses.length||houses.some(n=>!/^\d{1,9}$/.test(n)))return null;
+      active={event:info.event,desk:{
+        event:randomBytes(16).toString('hex'),houses,turns,thirdError,
+        title:String(input.title||'Лист кассы').slice(0,100),
+        preferences:createHash('sha256').update(info.event).digest('hex')
+      }};
+    }
+    return {title:active?.desk.title||'',open:!!active}
   }
-  issue();
+  async function submit(entry){
+    const shift=active;
+    if(!shift||entry.event!==shift.desk.event)return null;
+    const {id,date,house,turn,total,counts}=entry;
+    if(!shift.desk.houses.includes(house)||!shift.desk.turns.includes(turn)||
+       typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof date!=='string'||
+       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(date)||
+       !Number.isSafeInteger(total)||total<=0||!Array.isArray(counts)||counts.length!==5||
+       !counts.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=10000)||
+       total!==counts.reduce((v,n,i)=>v+n*[1,2,5,10,20][i],0))return null;
+    const body=Buffer.from(JSON.stringify({id,date,house,turn,total,counts,event:shift.event}));
+    const response=await call('/ledger',body,{'Content-Type':json});
+    if(response.status===422)return null;
+    const status=response.status===200?JSON.parse(response.bytes).status:'pending';
+    return {status:['sent','conflict','duplicate','offline'].includes(status)?status:'pending'}
+  }
+  return {close,owner,submit,current:()=>active?.desk||null}
+}
+
+function operatorOptions(header){
+  const {mode,profile,zone,markers}=JSON.parse(header);
+  if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean'||
+     !Array.isArray(zone)||zone.length!==4||zone.some(n=>!Number.isFinite(n)||n<0||n>90)||
+     zone[0]+zone[2]>90||zone[1]+zone[3]>90||(!profile&&mode==='scan'))throw RangeError();
+  if(!profile)return {mode,markers,zone,profile:null};
+  const {resolution,sizes,back,marks,learned}=profile;
+  const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
+  if(!vector(resolution,2,100,8192)||!vector(sizes,5,1,4096)||!vector(back,5,1,4096)||
+     (markers?(!Array.isArray(marks)||marks.length!==4||!marks.every(m=>vector(m,2,0,8192))):marks!==null))
+    throw RangeError();
+  return {mode,markers,zone,profile:{resolution,sizes,back,marks,learned:!!learned}}
+}
+
+const operatorFiles=new Map(['index.html','style.css','account.js','app.js','field.js','favicon.svg','plate.html','join.html','join.js','phone.css'].map(name=>[
+  '/'+name,[readFileSync(join(root,'app',name)),mime[name.slice(name.lastIndexOf('.'))]]
+]));
+function operatorPage(res,path,session){
+  if(path==='/')path=session?'/index.html':'/join.html';
+  if(path==='/plate')path='/plate.html';
+  if(!session&&!['/join.html','/phone.css','/join.js','/favicon.svg'].includes(path))return reject(res,401);
+  if(!operatorFiles.has(path))return reject(res,404);
+  return reply(res,200,...operatorFiles.get(path))
+}
+async function operatorAction(req,res,call,shift){
+  if(req.headers['x-newcoins']!=='operator')return reject(res);
+  if(req.url==='/desk')return reply(res,200,{desk:shift.current()});
+  if(req.url==='/sale'&&req.headers['content-type']===json){
+    const entry=JSON.parse(await read(req,4096));
+    const result=await shift.submit(entry);
+    return result?reply(res,200,result):reject(res,422,'Смена закрыта или чек недействителен.')
+  }
+  if(req.url!=='/scan'||req.headers['content-type']!=='image/jpeg')return reject(res);
+  const opts=operatorOptions(req.headers['x-options']);
+  const body=await read(req,8000000);
+  if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
+  const out=await call('/detect',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
+  if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
+  const {coins,profile,marks,note,level,ms,objects,range}=JSON.parse(out.bytes);
+  return reply(res,200,{coins,profile,marks,note,level,ms,objects,range})
+}
+export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
+  const host=net.address+':'+phonePort;
+  const origin=(tls?'https://':'http://')+host;
+  const sessions=new Map();
+  const code=String(randomInt(10000000,100000000));
+  let attempts=0,pause=0,busy=0;
+  show(origin,code);
+  const cookie='__Host-newcoins=';
+  const flags='; Path=/; Secure; HttpOnly; SameSite=Strict';
   const server=service(async(req,res)=>{
     const peer=req.socket.remoteAddress,now=clock();
     if(!isIPv4(peer)||(!privateIP(peer)&&!net.internal)||((number(peer)^number(net.address))&number(net.netmask))!==0||
-       req.headers.host!==host||req.headers.origin&&req.headers.origin!=='http://'+host)return reject(res);
-    res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-    if(req.method==='GET'&&files.has(req.url))return reply(res,200,...files.get(req.url));
-    if(req.method!=='POST'||req.headers.origin!=='http://'+host)return reject(res);
-    for(const [id,s] of sessions)if(now>=s.until||now-s.last>=900000)sessions.delete(id);
+       req.headers.host!==host||req.headers.origin&&req.headers.origin!==origin)return reject(res);
+    res.setHeader('Permissions-Policy','camera='+(tls?'(self)':'()')+', microphone=(), geolocation=()');
+    for(const [key,s] of sessions)if(now>=s.until||now-s.last>=(tls?3600000:900000))sessions.delete(key);
+    const id=tls?(req.headers.cookie||'').split(/;\s*/).find(c=>c.startsWith(cookie))?.slice(cookie.length):req.headers['x-session'];
+    const previous=sessions.get(id);
+    const s=previous?.peer===peer?previous:null;
+    if(req.method==='GET'){
+      if(tls)return operatorPage(res,req.url,s);
+      if(files.has(req.url))return reply(res,200,...files.get(req.url))
+    }
+    if(req.method!=='POST'||req.headers.origin!==origin)return reject(res);
     if(req.url==='/pair'){
       if(req.headers['content-type']!=='text/plain')return reject(res);
-      const input=(await read(req,8)).toString();
+      const input=await read(req,8);
       if(clock()<pause||sessions.size>=8)return reject(res,429,'Лимит подключений. Попробуйте позже.');
-      if(clock()>=expires){issue();return reject(res,401,'Срок кода истёк. Возьмите новый на компьютере.')}
-      if(input!==code){
-        if(++attempts>=5){pause=clock()+30000;issue()}
-        return reject(res,401,'Проверьте новый код в окне запуска.');
+      if(input.length!==8||!timingSafeEqual(input,Buffer.from(code))){
+        if(++attempts>=5){pause=clock()+60000;attempts=0}
+        return reject(res,401,'Проверьте код в окне запуска.');
       }
-      const id=randomBytes(32).toString('hex');
-      sessions.set(id,{peer,last:clock(),until:clock()+3600000,profile:null,working:false});
-      issue();
-      return reply(res,200,{id});
+      const token=randomBytes(32).toString('hex');
+      if(s)sessions.delete(id);
+      sessions.set(token,{peer,last:clock(),until:clock()+(tls?28800000:3600000),profile:null,working:false});
+      if(tls)res.setHeader('Set-Cookie',cookie+token+flags);
+      return reply(res,200,tls?{ok:true}:{id:token});
     }
-    const id=req.headers['x-session'],s=sessions.get(id);
-    if(!s||s.peer!==peer)return reject(res,401,'Сеанс завершён. Подключитесь заново.');
-    if(req.url==='/leave'){sessions.delete(id);return reply(res,200,{ok:true})}
+    if(!s)return reject(res,401,'Сеанс завершён. Обновите страницу и введите код снова.');
+    if(req.url==='/leave'){
+      sessions.delete(id);
+      if(tls)res.setHeader('Set-Cookie',cookie+flags+'; Max-Age=0');
+      return reply(res,200,{ok:true})
+    }
+    if(tls){
+      if(!['/scan','/sale','/desk'].includes(req.url))return reject(res);
+      if(s.working||busy>=4||now-(s[req.url]||0)<250)return reject(res,429,'Подождите секунду.');
+      s.working=true;s[req.url]=s.last=now;busy++;
+      try{return await operatorAction(req,res,call,shift)}
+      finally{s.working=false;busy--}
+    }
     if(!['/field','/row','/count'].includes(req.url)||req.headers['content-type']!=='image/jpeg')return reject(res);
     if(s.working||busy>=2||now-(s[req.url]||0)<400)return reject(res,429,'Подождите секунду.');
     if(req.url==='/count'&&!s.profile)return reject(res,409,'Сначала снимите ряд.');
@@ -143,13 +249,8 @@ export function phones(net,call,show,clock=Date.now){
       if(req.url==='/row')s.profile=sizes;
       return reply(res,200,{coins,marks,note});
     }finally{s.working=false;busy--}
-  });
-  const renew=setInterval(()=>{
-    if(clock()>=expires)issue();
-    for(const [id,s] of sessions)if(clock()>=s.until||clock()-s.last>=900000)sessions.delete(id);
-  },3000);
-  renew.unref();
-  server.on('close',()=>{clearInterval(renew);sessions.clear()});
+  },tls);
+  server.on('close',()=>sessions.clear());
   return server;
 }
 
@@ -162,7 +263,15 @@ function python(){
   return choices.find(p=>existsSync(p))||(win?'python':'python3');
 }
 
-export async function start(net){
+export function credentials(address,dir){
+  const cert=readFileSync(join(dir,'server.pem'));
+  const identity=new X509Certificate(cert);
+  if(!identity.checkIP(address)||Date.parse(identity.validFrom)>Date.now()||Date.parse(identity.validTo)<=Date.now())
+    throw Error('Проверьте срок сертификата и IP-адрес Wi-Fi.');
+  return {cert,key:readFileSync(join(dir,'server.key'))}
+}
+
+export async function start(net,tls=null){
   if(net && !(net.internal && net.address===local) && (!privateIP(net.address)||net.internal))
     throw Error('Нужен частный адрес Wi-Fi.');
   const key=randomBytes(32).toString('hex');
@@ -211,17 +320,14 @@ export async function start(net){
     const listen=async(s,address,port)=>{
       servers.push(s);s.listen(port,address);await once(s,'listening');
     };
-    await listen(desktop(call,close),local,port);
+    const shift=tls?shiftGate(call):null;
+    await listen(desktop(call,close,shift),local,port);
     console.log('Касса  http://127.0.0.1:17839   ·   Ctrl+C для выхода');
     if(net){
-      let first=true,pending;
-      const display=(url,pin)=>{
-        const msg='Телефон  '+url+'   ·   Разовый код на 3 минуты  '+pin;
-        if(first)pending=msg;else console.log(msg);
-      };
-      await listen(phones(net,call,display),net.address,phonePort);
-      first=false;
-      console.log('HTTP без шифрования. Используйте только доверенную частную сеть.');
+      let pending;
+      const display=(url,pin)=>{pending='Телефон  '+url+'   ·   Код до перезапуска  '+pin};
+      await listen(phones(net,call,display,Date.now,tls,shift),net.address,phonePort);
+      console.log(tls?'HTTPS · Для записи откройте смену в настройках на ноутбуке.':'HTTP без шифрования. Только фото в доверенной частной сети.');
       console.log(pending);
     }
     return close;
@@ -235,7 +341,12 @@ export function options(args,networks){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
-    await start(options(process.argv.slice(2)));
+    const args=process.argv.slice(2);
+    if(args[0]==='--https'){
+      if(args.length!==3)throw Error('Запуск: node server.js --https IPv4 папка-сертификата');
+      const net=selectLAN(args[1]);
+      await start(net,credentials(net.address,args[2]));
+    }else await start(options(args));
   }catch(e){
     console.error(e.code==='EADDRINUSE'?'Сначала закройте другую запущенную кассу.':e.message);
     process.exitCode=1;

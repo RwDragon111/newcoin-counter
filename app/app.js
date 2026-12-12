@@ -1,7 +1,7 @@
 'use strict';
 const $=s=>document.querySelector(s), values=[1,2,5,10,20];
 const canvas=$('canvas'), ctx=canvas.getContext('2d'), video=$('video'), modal=$('dialog');
-const base=location.search==='?test'?'newcoins-test:':'newcoins-v1:';
+const base=operator?'newcoins-operator:':location.search==='?test'?'newcoins-test:':'newcoins-v1:';
 const read=(key,fallback=null)=>JSON.parse(localStorage.getItem(base+key)||'null')??fallback;
 function write(key,value){
   try{localStorage.setItem(base+key,JSON.stringify(value));return true}
@@ -93,20 +93,21 @@ function beginField(){
   setEditor(true);resetField()
 }
 function endField(){
-  editing=null;anchor.setAttribute('visibility','hidden');setEditor(false);choose.focus({preventScroll:true})
+  editing=null;anchor.setAttribute('visibility','hidden');setEditor(false);
+  stage.tabIndex=-1;stage.focus({preventScroll:true})
 }
 function preview(values,sync=true){
   const [l,t,r,b]=values;
-  const valid=values.every(v=>v>=0&&v<=90)&&l+r<=90&&t+b<=90;
+  const valid=values.every(v=>v>=0&&v<=90&&Number.isInteger(v*10))&&l+r<=90&&t+b<=90;
   saveField.disabled=!valid||!!editing.start;
   if(!valid){
-    hint.textContent='Оставьте хотя бы 10 % ширины и высоты поля.';
+    hint.textContent='Шаг отступов 0,1 %. Оставьте хотя бы 10 % ширины и высоты.';
     return
   }
   editing.draft=values;
   if(sync)controls.forEach((pair,i)=>pair.forEach(input=>input.value=values[i]));
   hint.textContent=editing.start?'Укажите противоположный угол.':
-    'Поле '+(+((100-l-r).toFixed(1)))+' × '+(+((100-t-b).toFixed(1)))+' % · Проверьте рамку.';
+    'Поле '+Number((100-l-r).toFixed(1))+' × '+Number((100-t-b).toFixed(1))+' % · Проверьте рамку.';
   outline(values)
 }
 function resetField(){
@@ -123,7 +124,7 @@ saveField.onclick=()=>{
   const values=editing.draft;
   if(!write(editing.key,values))return;
   endField();
-  notice('Поле сохранено. Отступы от левого края по часовой стрелке — '+values.join(' / ')+' %.')
+  notice('Поле сохранено. Отступы слева, сверху, справа и снизу — '+values.join(' / ')+' %.')
 };
 function fieldPoint(event){
   // The bitmap is already oriented by the browser. Exclude object-fit:contain bars.
@@ -216,9 +217,10 @@ async function openCamera(){
   try{
     const constraints={width:{ideal:1920},height:{ideal:1080}};
     if(selected)constraints.deviceId={exact:selected};
+    else if(operator)constraints.facingMode={ideal:'environment'};
     stream=await navigator.mediaDevices.getUserMedia({video:constraints,audio:false});
     const t=stream.getVideoTracks()[0];
-    source='cam:'+t.getSettings().deviceId;profile=read(key());
+    source='cam:'+(operator?(t.getSettings().deviceId||t.getSettings().facingMode||'default'):t.getSettings().deviceId);profile=read(key());
     if(!!profile?.marks!==marked)profile=null;
     video.srcObject=stream;await video.play();
     t.onended=()=>{if(!live&&result){stream=null;state('Камера отключена');render();return}
@@ -277,9 +279,11 @@ async function scan(setup,empty=false){
       frame=document.createElement('canvas');frame.width=video.videoWidth;frame.height=video.videoHeight;
       frame.getContext('2d').drawImage(video,0,0);blob=null
     }
+    if(operator&&isCam()&&profile&&!setup&&(profile.resolution[0]!==frame.width||profile.resolution[1]!==frame.height))
+      throw Error('Верните исходную ориентацию телефона или выберите «Новый ряд» в настройках.');
     const data=blob||await new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95));
     const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks()};
-    const response=await fetch('/detect',{method:'POST',headers:{'X-Options':JSON.stringify(options)},body:data});
+    const response=await fetch(operator?'/scan':'/detect',{method:'POST',headers:{'X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},body:data});
     const info=await response.json();
     if(!response.ok)throw Error(info.error);
     if(empty){
@@ -381,7 +385,8 @@ $('#settings').onclick=async()=>{
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
     modal.close();if(changed&&stream){stop();openCamera()}
   },true,body);
-  if(!busy&&mode==='idle')action('Завершить работу',async()=>{
+  ownerControls(body);
+  if(!operator&&!busy&&mode==='idle')action('Завершить работу',async()=>{
     if(!confirm('Выключить камеру и остановить локальный сервер кассы на этом компьютере?'))return;
     modal.close();stop();ready();
     try{
@@ -391,7 +396,7 @@ $('#settings').onclick=async()=>{
     }catch{notice('Проверьте окно запуска.',true)}
   },false,body);
   if(source)action('Новый ряд',()=>{modal.close();profile=null;ready()},false,body);
-  action('Учебный пример',()=>{modal.close();example(8)},false,body);
+  if(!operator)action('Учебный пример',()=>{modal.close();example(8)},false,body);
   try{
     const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId);
     cams.forEach((d,i)=>devices.add(new Option(d.label||'Камера '+(i+1),d.deviceId)));
@@ -428,6 +433,11 @@ document.addEventListener('keydown',e=>{
     e.preventDefault();if(mode==='setup')saveProfile();else if(mode==='review')commit();else ready()
   }
 });
+if(operator){
+  $('#demo').hidden=true;
+  $('#privacy').textContent=devicePrivacy;
+  document.body.classList.add('operator')
+}
 ready();
 restoreDesk();
 

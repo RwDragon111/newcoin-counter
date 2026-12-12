@@ -51,20 +51,13 @@ def finish(proc):
     assert proc.returncode==0
 
 
-def mobile(browser,proc,width,height):
+def mobile(browser,code,width,height):
     messages=[]
-    def next_code():
-        for _ in range(3):
-            line=proc.stdout.readline()
-            found=re.search(r'(\d{8})\s*$',line)
-            if found:
-                return found.group(1)
-        raise AssertionError('no code')
     def connect():
         page=browser.new_page(viewport=dict(width=width,height=height),is_mobile=True,has_touch=True)
         page.on('pageerror',lambda e:messages.append(str(e)))
         page.goto(MOBILE)
-        page.fill('#pin',next_code())
+        page.fill('#pin',code)
         page.click('#join button')
         expect(page.locator('#desk')).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
@@ -148,8 +141,9 @@ def test():
             finish(proc)
         proc=launch(True)
         try:
-            mobile(browser,proc,390,844)
-            mobile(browser,proc,412,915)
+            code=re.search(r"(\d{8})\s*$",proc.stdout.readline()+proc.stdout.readline()).group(1)
+            mobile(browser,code,390,844)
+            mobile(browser,code,412,915)
         finally:
             finish(proc)
         browser.close()
