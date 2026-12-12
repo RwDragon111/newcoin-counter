@@ -66,9 +66,10 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/connected':
             return self.reply('<!doctype html><meta charset="UTF-8"><title>Ньюкоины</title><p>Вернитесь в окно кассы, чтобы проверить результат входа и выбрать лист. Эту вкладку можно закрыть.</p>'.encode(),'text/html; charset=utf-8')
         if path=='/ledger':
-            return self.reply(connection.ledger.info())
+            with connection.lock:
+                return self.reply(connection.ledger.info())
         if path=='/ping':
-            return self.reply({'app':'newcoins-17839','version':4})
+            return self.reply({'app':'newcoins-17839','version':5})
         if path not in CACHE:
             return self.send_error(404)
         self.reply(*CACHE[path])
@@ -120,7 +121,7 @@ if __name__=='__main__':
         try:
             running=json.load(urlopen(URL+'/ping',timeout=2))
             if running.get('app')=='newcoins-17839':
-                if running.get('version')!=4:
+                if running.get('version')!=5:
                     sys.exit('Закройте старое окно запуска Ньюкоинов и повторите запуск.')
                 if not VERIFY and '--quiet' not in sys.argv:
                     webbrowser.open(URL+('/?test' if test else '/'))

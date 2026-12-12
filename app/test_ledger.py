@@ -5,7 +5,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from ledger import Ledger
 
-config=dict(event='Test',houses=['7','8'])
+config=dict(event='Test',houses=['7','8'],third_column=10)
 remote={('8',1):'manual'}
 lost=True
 def deliver(row):
@@ -33,8 +33,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
     page.on('pageerror',lambda err:print(err))
     page.goto('http://127.0.0.1:17840/?test')
     page.click('#account')
-    page.select_option('dialog select','7')
-    page.get_by_text('1-я инкассация',exact=True).click()
+    page.get_by_role('button',name='Google Таблица',exact=True).click()
+    page.select_option('#house','7')
+    page.get_by_role('button',name='3-я инкассация').click()
     for n,button in [(8,'Сохранить ряд'),(2,'Сверить')]:
         page.set_input_files('#file',{'name':'coins.jpg','mimeType':'image/jpeg','buffer':images()[n]})
         page.get_by_text('Фото',exact=True).wait_for()
@@ -56,10 +57,10 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
     assert server().submit(row)['status']=='sent'
     row['id']=str(uuid.uuid4())
     assert server().submit(row)['status']=='duplicate'
-    row['house']='8'
+    row['house']='8';row['turn']=1
     assert server().submit(row)['status']=='conflict'
     row['id']=str(uuid.uuid4());row['turn']=2
     assert server().submit(row)['status']=='sent'
     assert remote[('8',1)]=='manual' and len(remote)==3
-    print('Local emulator OK: confirmation, lost reply, retry after reload, deduplication, both rounds, manual row untouched')
+    print('Local emulator OK: confirmation, lost reply, retry after reload, deduplication, third round, manual row untouched')
     browser.close()

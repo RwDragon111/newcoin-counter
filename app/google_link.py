@@ -125,11 +125,11 @@ class Connection:
         if self.vault:
             self.connection=self.vault.read()
 
-    def start(self):
+    def start(self,switch=False):
         if not self.provider:
             self.message='Владелец приложения ещё не настроил вход Google. Можно считать и копировать сумму.'
             return
-        if self.connection:
+        if self.connection and not switch:
             self.message='Сначала отключите текущую таблицу.'
             return
         self.cancel()
@@ -161,6 +161,7 @@ class Connection:
             if time.monotonic()>until or not secrets.compare_digest(state,args['state'][0]):
                 return False
             self.pending=None
+            previous=(self.connection,self.api,self.active,self.tabs,self.title)
             try:
                 if 'error' in args or len(args.get('picked_file_ids',[]))!=1 or len(args.get('code',[]))!=1:
                     raise ValueError('No selection')
@@ -171,11 +172,10 @@ class Connection:
                 self.connection=dict(file=file,refresh=refresh)
                 self.load()
                 self.vault.save(self.connection)
+                self.active=None
                 self.message=''
             except Exception:
-                self.connection=self.api=None
-                self.tabs=[]
-                self.title=''
+                self.connection,self.api,self.active,self.tabs,self.title=previous
                 self.message='Вход отменён или файл недоступен. Повторите выбор таблицы.'
             return True
 
@@ -237,8 +237,8 @@ class Connection:
                 self.cancel()
                 self.message='Время входа истекло. Повторите попытку.'
             try:
-                if op=='connect':
-                    self.start()
+                if op in ('connect','switch'):
+                    self.start(switch=op=='switch')
                 elif op=='cancel':
                     self.cancel()
                 elif op=='disconnect':
@@ -246,8 +246,8 @@ class Connection:
                 elif self.connection:
                     if not self.api:
                         self.load()
-                        if 'tab' in self.connection and op!='select':
-                            self.bind(self.connection['tab'])
+                    if not self.active and 'tab' in self.connection and op!='select':
+                        self.bind(self.connection['tab'])
                     if op=='select':
                         self.bind(tab)
             except ValueError as err:

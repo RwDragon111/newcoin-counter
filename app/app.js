@@ -43,10 +43,11 @@ function totals(){
   })
 }
 $('#account').onclick=accounts;
+configureDesk();
 const zoneKey=()=> 'area:'+source;
 const zone=()=>isCam()&&!hasMarks()?read(zoneKey(),[0,0,0,0]):null;
 function render(){
-  $('#account').disabled=busy||mode==='review'||mode==='setup';
+
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=stream?'Выключить':'Включить камеру';
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
@@ -56,16 +57,17 @@ function render(){
   }else if(mode==='review'){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
-    action('Следующий чек',ready,true)
+    action(sending?'Отправка…':'Следующий чек',ready,true).disabled=sending
   }else if(!source)action('Начать с камеры',openCamera,true);
   else {
     if(profile)action('Настроить',()=>scan(true));
     action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
   }
-  for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy;
-  totals()
+  for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
+  totals();updateDesk()
 }
 function ready(){
+  if(mode==='done'&&source==='photo'&&desk)stop();
   result=null;counts=blank();edits=[];needCheck=false;mode='idle';$('#timer').textContent='';
   live=!!stream;video.hidden=!live;canvas.hidden=live||!frame;$('#empty').hidden=live||!!frame;
   if(!live&&frame)draw();
@@ -102,7 +104,7 @@ async function openCamera(){
 async function loadPicture(file,kind){
   const picture=await createImageBitmap(file);
   const k=Math.min(1,2048/Math.max(picture.width,picture.height));
-  stop();source=kind;profile=read(key());frame=document.createElement('canvas');
+  stop();mode='idle';source=kind;profile=read(key());frame=document.createElement('canvas');
   frame.width=Math.round(picture.width*k);frame.height=Math.round(picture.height*k);
   frame.getContext('2d').drawImage(picture,0,0,frame.width,frame.height);picture.close();
   blob=k===1&&file.type==='image/jpeg'?file:null;
@@ -144,7 +146,8 @@ function draw(){
   })
 }
 async function scan(setup,empty=false){
-  if(busy||!source)return;
+  if(busy||!source||sending)return;
+  if(!setup&&!empty&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
   const start=performance.now();busy=true;render();
   try{
     if(stream){
@@ -207,6 +210,8 @@ canvas.onclick=e=>{
   },false,body)
 };
 function commit(){
+  if(mode!=='review'||sending)return;
+  if(desk&&!sale){notice('Нет доступного дома. Нажмите «Заново».',true);return}
   if(!sum(counts)){notice('Нулевой чек не записан. Поправьте счёт или переснимите.',true);return}
   if(sale&&source!=='demo')return confirmSale();
   if(needCheck){
@@ -216,13 +221,16 @@ function commit(){
   }else record()
 }
 function record(){
-  if(mode!=='review')return;
+  if(mode!=='review'||sending||desk&&!sale)return;
+  if(sale&&historyRows().some(r=>r.event===sale.event&&String(r.house)===sale.house&&r.turn===sale.turn)){
+    notice('Такой чек уже есть в журнале.',true);return
+  }
   const entry={date:new Date().toISOString(),counts,original,edits,total:sum(counts),
     source:isCam()?'Камера':source==='demo'?'Пример':'Фото',ms:result.latency,manual:needCheck,
     doubts:result.coins.filter(c=>!c.value).length};
   if(sale&&source!=='demo')Object.assign(entry,sale,{id:crypto.randomUUID(),status:'pending'});
   if(!write(logKey(),[entry,...historyRows()]))return;
-  mode='done';if(entry.id){render();savedSale(entry);return}notice(source==='demo'?'Учебный чек сохранён отдельно.':'Чек сохранён в журнале. Уберите монеты со стола.');render()
+  mode='done';if(entry.id){savedSale(entry);return}notice(source==='demo'?'Учебный чек сохранён отдельно.':'Чек сохранён в журнале. Уберите монеты со стола.');render()
 }
 $('#settings').onclick=async()=>{
   const body=dialog('Настройка','<p>Камера сверху, матовый белый лист и ровный свет. Для нового фона размер монет настраивать заново не нужно.</p>'+
@@ -270,9 +278,9 @@ $('#log').onclick=()=>{
   const rows=historyRows(),body=dialog(source==='demo'?'Учебный журнал':'Журнал чеков','<p>Всего '+rows.length+' · '+rows.reduce((s,r)=>s+r.total,0)+' НК</p>');
   if(!rows.length)return;
   action('Скачать CSV',()=>{
-    const data=[['Дата','Источник',...values,'Сумма','Авто 1','Авто 2','Авто 5','Авто 10','Авто 20','Поправки','Сверка','Пропущено','мс','Дом','Инкассация','Статус'],
-      ...rows.map(r=>[r.date,r.source,...r.counts,r.total,...r.original,r.edits.length?'Правка '+r.edits.join(', '):'',r.manual?'Да':'Нет',r.doubts,r.ms,r.house?'Дом '+r.house:'',r.turn||'',r.status||''])];
-    const url=URL.createObjectURL(new Blob(['\ufeff'+data.map(row=>row.join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const data=[['Дата','Источник',...values,'Сумма','Авто 1','Авто 2','Авто 5','Авто 10','Авто 20','Поправки','Сверка','Пропущено','мс','Дом','Инкассация','Статус','ID чека'],
+      ...rows.map(r=>[r.date,r.source,...r.counts,r.total,...r.original,r.edits.length?'Правка '+r.edits.join(', '):'',r.manual?'Да':'Нет',r.doubts,r.ms,r.house?'Дом '+r.house:'',r.turn||'',r.status||'',r.id||''])];
+    const url=URL.createObjectURL(new Blob(['\ufeff'+data.map(row=>row.map(x=>/[;"\r\n]/.test(x)?'"'+String(x).replaceAll('"','""')+'"':x).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
     const a=document.createElement('a');a.href=url;a.download='Ньюкоины-'+new Date().toISOString().slice(0,10)+'.csv';a.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000)
   },true,body);
@@ -285,7 +293,7 @@ $('#log').onclick=()=>{
   }
 };
 document.addEventListener('keydown',e=>{
-  if(e.target.id==='sum'||e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(sending||e.target.closest('#checkout,input,select')||e.target.id==='sum'||e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'&&mode!=='idle'){ready();return}
   if(e.code==='Space'&&source&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}
   if(e.key==='Enter'&&mode!=='idle'&&!e.target.matches('button:focus-visible')){
@@ -293,6 +301,7 @@ document.addEventListener('keydown',e=>{
   }
 });
 ready();
+restoreDesk();
 
 let copyTimer;
 $('#sum').onclick=async()=>{

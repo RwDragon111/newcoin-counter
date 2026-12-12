@@ -26,9 +26,23 @@ class Ledger:
         self.deliver=deliver
         self.enabled=bool(deliver and settings.get('event') and settings.get('houses'))
 
+        self.check_header = self.enabled and isinstance(deliver, SheetWriter)
+
     def info(self):
+        if self.check_header:
+            try:
+                self.config['third_column'] = self.deliver.third_column()
+                self.check_header = False
+            except Exception:
+                # A transient header failure must never imply a default write column.
+                self.config['third_column'] = None
+        third = bool(self.config.get('third_column')) and self.enabled
+
         return dict(enabled=self.enabled,event=self.config.get('event',''),
-                    houses=[str(n) for n in self.config.get('houses',[])])
+                    houses=[str(n) for n in self.config.get('houses',[])],
+                    turns=[1,2,3] if third else [1,2],
+                    thirdError=('Не удалось проверить заголовок третьей инкассации.' if self.check_header
+                                else '' if third else 'Для 3-й нужен один столбец «Третья инкассация».'))
 
     def submit(self, entry):
         if not self.enabled:
@@ -38,7 +52,7 @@ class Ledger:
         house=str(entry['house'])
         turn=entry['turn']
         counts=entry['counts']
-        if (entry['event']!=info['event'] or house not in info['houses'] or turn not in [1,2]
+        if (entry['event']!=info['event'] or house not in info['houses'] or type(turn) is not int or turn not in info['turns']
             or len(counts)!=5 or any(type(n)!=int or not 0<=n<=10000 for n in counts)):
             raise ValueError('Проверьте дом, событие и инкассацию.')
         total=sum(n*v for n,v in zip(counts,[1,2,5,10,20]))

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Ньюкоины · Касса</title><link rel="stylesheet" href="/style.css"></head>
 <body>
-<header><div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="#f65b2f" d="M12 1h16l11 11v16L28 39H12L1 28V12Z"/><path stroke="white" stroke-width="4" d="M13 10v20m14-20v20M12 20h16"/></svg>Ньюкоины</div><button id="account">Просто посчитать ▾</button><div class="spacer"></div><button id="settings">Настройка</button><button id="log">Журнал <span id="badge">0</span></button></header>
+<header><div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="#f65b2f" d="M12 1h16l11 11v16L28 39H12L1 28V12Z"/><path stroke="white" stroke-width="4" d="M13 10v20m14-20v20M12 20h16"/></svg>Ньюкоины</div><button id="account">Просто посчитать ▾</button><button id="sheetButton" hidden aria-label="Сменить таблицу или лист"></button><div class="spacer"></div><button id="settings">Настройка</button><button id="log">Журнал <span id="badge">0</span></button></header>
 <main>
 <section class="viewer">
 <div class="tools"><span id="dot"></span><span id="state">Камера выключена</span><span class="spacer"></span><button id="photo">Из файла</button><input hidden type="file" id="file" accept="image/*"><button id="camera">Включить камеру</button></div>
@@ -15,6 +15,24 @@
 <aside>
 <div class="summary"><div class="caption">Сумма <span id="count">0 шт.</span></div><div class="total"><button type="button" id="sum" title="Скопировать сумму" aria-label="Скопировать сумму" aria-describedby="copied">0</button> <span>НК</span> <small id="copied" role="status" aria-live="polite"></small></div></div>
 <div id="rows"></div>
+<section id="checkout" aria-label="Инкассация" hidden>
+  <div class="checkoutTitle"><strong>Инкассация</strong><button id="rangeButton" aria-controls="rangePanel" aria-expanded="false">Мои дома</button></div>
+  <div id="rounds" role="group" aria-label="Номер инкассации">
+    <button data-turn="1" aria-label="1-я инкассация">1-я</button>
+    <button data-turn="2" aria-label="2-я инкассация">2-я</button>
+    <button data-turn="3" aria-label="3-я инкассация">3-я</button>
+  </div>
+  <form id="rangePanel" hidden novalidate>
+    <div class="rangeInputs">
+      <label>С <input id="rangeStart" inputmode="numeric" maxlength="9" aria-label="Первый дом"></label>
+      <label>по <input id="rangeEnd" inputmode="numeric" maxlength="9" aria-label="Последний дом"></label>
+      <button type="submit">Применить</button><button id="clearRange" type="button">Сбросить</button>
+    </div>
+    <p id="rangeError" role="alert"></p>
+  </form>
+  <select id="house" aria-label="Торговый дом"></select>
+  <p id="checkoutStatus" role="status"></p>
+</section>
 <div id="ground"><p id="message" role="status">Включите камеру или выберите фото с рядом монет.</p>
 <div id="actions"></div></div>
 </aside>

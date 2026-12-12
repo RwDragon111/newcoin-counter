@@ -1,4 +1,4 @@
-"""Local login, selection and two receipts. Uses an in-memory fake, never Google."""
+"""Local login, selection and three receipts. Uses an in-memory fake, never Google."""
 import base64
 import hashlib
 from pathlib import Path
@@ -26,7 +26,7 @@ class Fake:
     writes=0
     revoked=False
     def __init__(self):
-        self.cells={'A1:A4':['№ дома','7','8'],'D1':['Первая инкассация'],'F1':['Вторая инкассация']}
+        self.cells={'A1:A8':['№ дома','7','20','26','30','31','19'],'D1':['Первая инкассация'],'F1':['Вторая инкассация']}
         self.code=secrets.token_urlsafe()
         self.refresh=secrets.token_urlsafe()
     def start(self,url):
@@ -46,18 +46,22 @@ class Fake:
         self.revoked=r==self.refresh
         return self.revoked
     def metadata(self):
-        props=dict(sheetType='GRID',gridProperties=dict(rowCount=4,columnCount=6))
-        return dict(properties={'title':'Example'},sheets=[dict(properties=dict(props,sheetId=0,title='Demo'))])
+        props=dict(sheetType='GRID',gridProperties=dict(rowCount=8,columnCount=11))
+        return dict(properties={'title':'Example'},sheets=[dict(properties=dict(props,sheetId=i,title=t)) for i,t in enumerate(('Demo','Old'))])
     def read(self,ranges):
-        assert ranges[0].startswith("'Demo'!")
-        cells=self.cells.get(ranges[0].split('!')[1],[])
+        name,addr=ranges[0].split('!')
+        title=name.strip("'")
+        index=('Demo','Old').index(title)
+        cells=self.cells.get(addr,[])
         rows=[{'values':[dict(formattedValue=c) if isinstance(c,str) else c]} for c in cells]
-        return {'sheets':[dict(properties=dict(sheetId=0,title='Demo'),data=[dict(rowData=rows)])]}
+        if addr=='1:1' and title=='Demo':
+            rows=[{'values':[{}]*7+[{'formattedValue':'Зарплата'}, {}, {'formattedValue':'Третья (финальная) инкассация'}]}]
+        return {'sheets':[dict(properties=dict(sheetId=index,title=title),data=[dict(rowData=rows)])]}
     def write(self,requests):
         req=requests[0]['updateCells']
-        assert req['start']['rowIndex']==1
-        col={3:'D',5:'F'}[req['start']['columnIndex']]
-        self.cells[col+'2']=req['rows'][0]['values']
+        assert req['start']['rowIndex']==2 and req['start']['sheetId']==0
+        col={3:'D',5:'F',9:'J'}[req['start']['columnIndex']]
+        self.cells[col+'3']=req['rows'][0]['values']
         self.writes+=1
 
 def text(page,name):
@@ -72,7 +76,7 @@ def test():
             return Connection(counter.URL,counter.ledger,fake,vault,fake.start,Path(tmp)/'test.db')
         counter.connection=manager()
         browser=p.chromium.launch(channel='chrome',headless=True)
-        page=browser.new_page(permissions=['clipboard-read','clipboard-write'])
+        page=browser.new_page(viewport={'width':1366,'height':768},permissions=['clipboard-read','clipboard-write'])
         page.set_default_timeout(7500)
         page.goto(counter.URL+'/?test')
         page.click('#account')
@@ -93,19 +97,61 @@ def test():
         assert callback.url==counter.URL+'/connected'
         assert not counter.connection.callback({k:[v] for k,v in args.items()})
         page.get_by_label('Лист таблицы').select_option('0')
-        fake.cells['A1:A4'].append('7')
+        fake.cells['A1:A8'].append('7')
         text(page,'Выбрать лист').click()
         page.locator('#googleInfo').filter(has_text='неповторяющихся').wait_for()
-        fake.cells['A1:A4'].pop()
+        fake.cells['A1:A8'].pop()
         page.get_by_label('Лист таблицы').select_option('0')
         text(page,'Выбрать лист').click()
         page.get_by_label('Торговый дом').wait_for()
+        house=page.locator('#house')
+        def choose(tab):
+            page.click('#account')
+            page.get_by_label('Лист таблицы').select_option(str(tab))
+            text(page,'Выбрать лист').click()
+            house.wait_for()
+        def scope(a,b):
+            page.fill('#rangeStart',str(a))
+            page.fill('#rangeEnd',str(b))
+            text(page,'Применить').click()
+        def select_turn(turn):
+            page.get_by_role('button',name=str(turn)+'-я инкассация').click()
+        def selected():
+            return page.locator('#rounds [aria-pressed=true]').inner_text()
+        page.click('#rangeButton')
+        scope(30,20)
+        assert page.inner_text('#rangeError')
+        scope(21,25)
+        assert house.is_disabled()
+        page.click('#rangeButton')
+        page.click('#clearRange')
+        assert house.locator('option').count()==7
+        page.click('#rangeButton')
+        scope(20,30)
+        assert house.locator('option').all_text_contents()==['Выберите дом','Дом 20','Дом 26','Дом 30']
+        select_turn(3)
+        for number in ('20','26','30'):
+            house.select_option(number)
+            assert selected()=='3-я'
+        choose(1)
+        assert page.locator('[data-turn="3"]').is_disabled()
+        assert not page.locator('[data-turn="2"]').is_disabled()
+        assert house.locator('option').count()==7 and selected()=='1-я'
+        choose(0)
+        assert selected()=='3-я'
         counter.connection=manager()
         page.reload()
-        for turn,n in [(1,8),(2,2)]:
-            page.click('#account')
-            page.get_by_label('Торговый дом').select_option('7')
-            text(page,str(turn)+'-я инкассация').click()
+        house.wait_for()
+        assert selected()=='3-я' and house.locator('option').count()==4
+        assert not house.input_value()
+        for width,height in ((1366,768),(1920,1080),(390,844)):
+            page.set_viewport_size(dict(width=width,height=height))
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            print('Viewport',width,'rows',page.locator('#rows').bounding_box()['height'],'stage',page.locator('#stage').bounding_box()['height'])
+        page.set_viewport_size(dict(width=1366,height=768))
+        for turn,n in [(1,8),(2,2),(3,8)]:
+            select_turn(turn)
+            house.select_option('20')
             page.set_input_files('#file',{'name':'demo.jpg','mimeType':'image/jpeg','buffer':images()[n]})
             page.wait_for_timeout(350)
             if turn==1:
@@ -134,19 +180,42 @@ def test():
                 print('Chrome clipboard: click, Enter, Space, manual fallback and unchanged checkout OK')
             text(page,'Сверить').click()
             assert fake.writes==turn-1
+            assert 'Дом 20 · '+str(turn)+'-я инкассация' in page.inner_text('.receipt')
+            assert house.is_disabled()
             text(page,'Подтвердить запись').click()
             page.locator('#message').filter(has_text='подтверждена таблицей').wait_for()
             assert fake.writes==turn
-            assert fake.cells[['D2','F2'][turn-1]][0]['userEnteredValue']['numberValue']==38*turn
+            assert fake.cells[['D3','F3','J3'][turn-1]][0]['userEnteredValue']['numberValue']==(76 if n==2 else 38)
+            row=page.evaluate("read('log')[0]")
+            assert counter.connection.ledger.submit(row)['status']=='sent'
+            import uuid
+            assert counter.connection.ledger.submit(dict(row,id=str(uuid.uuid4())))['status']=='duplicate'
+            assert fake.writes==turn and selected()==str(turn)+'-я' and not house.input_value()
             text(page,'Следующий чек').click()
+            house.select_option('20')
+            assert 'уже в журнале' in page.inner_text('#checkoutStatus')
+            house.select_option('26')
+            assert selected()==str(turn)+'-я'
+        page.click('#log')
+        assert page.locator('article').count()==3
+        assert row['id'] in page.inner_text('article:first-of-type')
+        with page.expect_download() as download:
+            text(page,'Скачать CSV').click()
+        csv=Path(download.value.path()).read_text('utf-8-sig')
+        assert ';Дом 20;3;sent;'+row['id'] in csv
+        page.click('#close')
         assert fake.refresh not in page.evaluate('JSON.stringify(localStorage)') and fake.refresh not in page.content()
         page.click('#account')
+        text(page,'Сменить таблицу').click()
+        text(page,'Отменить вход').click()
+        text(page,'Отключить Google').wait_for()
+        assert vault.read()['tab']==0
         page.once('dialog',lambda dialog:dialog.accept())
         text(page,'Отключить Google').click()
         text(page,'Подключить Google Таблицу').wait_for()
         assert vault.read() is None and fake.revoked
         browser.close()
         server.shutdown()
-        print('Mock OAuth, PKCE, state/replay, redirect, Picker, unique houses, restore, D/F and revoke OK')
+        print('Mock OAuth, PKCE, state/replay, redirect, Picker, unique houses, restore, D/F/J, filters, restart, CSV, duplicate, switching, revoke OK')
 
 if __name__=='__main__':test()

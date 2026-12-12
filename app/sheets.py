@@ -34,6 +34,17 @@ class SheetsAPI:
         res.raise_for_status()
 
 
+THIRD_HEADERS = {'третья инкассация', 'третья (финальная) инкассация', '3-я инкассация'}
+
+
+def column_name(index):
+    out = ''
+    while index:
+        index, digit = divmod(index-1, 26)
+        out = chr(65+digit) + out
+    return out
+
+
 class SheetWriter:
     def __init__(self,config,api=None):
         self.config=config
@@ -44,20 +55,41 @@ class SheetWriter:
         if not 2<=self.last<=5000:
             raise ValueError('Недопустимое число строк.')
 
-    def cell(self, address):
+    def rows(self, address):
         rsp=self.api.read([self.name+address])
         sheet=rsp['sheets'][0]
         if sheet['properties']['title']!=self.tab or sheet['properties']['sheetId']!=self.config['sheet_id']:
             raise ValueError('Лист изменился.')
-        return [next(iter(row.get('values',[])),{}) for row in sheet['data'][0].get('rowData',[])]
+        return sheet['data'][0].get('rowData',[])
+
+    def cell(self, address):
+        return [next(iter(row.get('values',[])),{}) for row in self.rows(address)]
+
+    def third_column(self):
+        # The final collection and salary may be adjacent. Never match just a prefix.
+        row = next(iter(self.rows('1:1')), {})
+        matches = []
+        for index, cell in enumerate(row.get('values', []), 1):
+            label = ' '.join(cell.get('formattedValue', '').casefold().split())
+            if label in THIRD_HEADERS:
+                matches.append(index)
+        if len(matches) != 1 or matches[0] in (1, 4, 6):
+            return None
+        return matches[0]
+
 
     def __call__(self,entry):
         ident=entry['id']
         def result(status):
             return {'id':ident,'status':status}
         turn=entry['turn']
-        col={1:'D',2:'F'}[turn]
-        expected={1:'Первая инкассация',2:'Вторая инкассация'}[turn]
+        if turn == 3:
+            index = self.third_column()
+            if not index or index != self.config.get('third_column'):
+                return result('pending')
+        else:
+            index = {1:4, 2:6}[turn]
+        col = column_name(index)
         ids=self.cell('A1:A'+str(self.last))
         if not ids or ids[0].get('formattedValue','').strip()!='№ дома':
             return result('pending')
@@ -66,9 +98,11 @@ class SheetWriter:
             return result('conflict')
         row=positions[0]
         target=col+str(row+1)
-        header=self.cell(col+'1')
-        if not header or header[0].get('formattedValue','').strip()!=expected:
-            return result('pending')
+        if turn != 3:
+            expected = {1:'Первая инкассация', 2:'Вторая инкассация'}[turn]
+            header=self.cell(col+'1')
+            if not header or header[0].get('formattedValue','').strip()!=expected:
+                return result('pending')
         old=next(iter(self.cell(target)),{})
         note='Newcoins '+ident
         value={'numberValue':entry['total']}
@@ -79,7 +113,7 @@ class SheetWriter:
         if any(old.get(field) for field in ('userEnteredValue','effectiveValue','formattedValue','dataValidation','note')):
             return result('conflict')
         # Only one authorized writer per tab. Never send the whole row.
-        update={'start':{'sheetId':self.config['sheet_id'],'rowIndex':row,'columnIndex':ord(col)-65},
+        update={'start':{'sheetId':self.config['sheet_id'],'rowIndex':row,'columnIndex':index-1},
                 'rows':[{'values':[{'userEnteredValue':value,'note':note}]}],
                 'fields':'userEnteredValue,note'}
         self.api.write([{'updateCells':update}])
