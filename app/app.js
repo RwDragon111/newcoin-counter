@@ -46,12 +46,128 @@ $('#account').onclick=accounts;
 configureDesk();
 const zoneKey=()=> (hasMarks()?'area:plate:':'area:')+source;
 const zone=()=>isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null;
-function outline(offsets=zone()){
+function outline(offsets=editing?.draft??zone()){
   const w=live?video.videoWidth:frame?.width,h=live?video.videoHeight:frame?.height;
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
   showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,result?.coins.some(edgeCoin))
 }
-video.addEventListener('resize',()=>outline());
+// The editor only owns a draft. Scans always read the committed offsets.
+let editing=null;
+const editor=$('#zoneEditor'), choose=$('#chooseField'), stage=$('#stage');
+const anchor=$('#anchor'), hint=$('#zoneHint'), saveField=$('#saveField');
+const controls=['Слева','Сверху','Справа','Снизу'].map((name,i)=>{
+  const label=document.createElement('div');
+  label.innerHTML='<span>'+name+'</span><input type="range"><input type="number">';
+  $('#margins').append(label);
+  const pair=[...label.querySelectorAll('input')];
+  for(const input of pair){
+    input.min=0;input.max=90;input.step=0.1;
+    input.setAttribute('aria-label',name+', %'+(input.type==='range'?' (ползунок)':''));
+    input.oninput=()=>{
+      editing.start=null;anchor.setAttribute('visibility','hidden');
+      const values=controls.map((p,j)=>j===i?input.valueAsNumber:p[1].valueAsNumber);
+      if(input.validity.valid&&Number.isFinite(values[i]))(input===pair[0]?pair[1]:pair[0]).value=values[i];
+      preview(values,false)
+    }
+  }
+  return pair
+});
+function fieldError(){
+  if(mode!=='idle'||busy||sending)return 'Вернитесь к новому кадру, чтобы выбрать поле.';
+  if(!zone())return 'Включите камеру или откройте фото для выбора поля.';
+  if(hasMarks()&&!profile?.marks)return 'Сначала снимите и сохраните ряд с четырьмя метками.';
+  return ''
+}
+function setEditor(open){
+  $('#register').hidden=open;
+  editor.hidden=!open;
+  $('header').inert=open;
+  stage.classList.toggle('choosing',open);
+  choose.textContent=open?'Отмена':'Выбрать поле';
+  choose.setAttribute('aria-expanded',String(open));
+  render()
+}
+function beginField(){
+  if(fieldError())return;
+  editing={key:zoneKey(),width:live?video.videoWidth:frame.width,height:live?video.videoHeight:frame.height};
+  setEditor(true);resetField()
+}
+function endField(){
+  editing=null;anchor.setAttribute('visibility','hidden');setEditor(false);choose.focus({preventScroll:true})
+}
+function preview(values,sync=true){
+  const [l,t,r,b]=values;
+  const valid=values.every(v=>v>=0&&v<=90)&&l+r<=90&&t+b<=90;
+  saveField.disabled=!valid||!!editing.start;
+  if(!valid){
+    hint.textContent='Оставьте хотя бы 10 % ширины и высоты поля.';
+    return
+  }
+  editing.draft=values;
+  if(sync)controls.forEach((pair,i)=>pair.forEach(input=>input.value=values[i]));
+  hint.textContent=editing.start?'Укажите противоположный угол.':
+    'Поле '+(+((100-l-r).toFixed(1)))+' × '+(+((100-t-b).toFixed(1)))+' % · Проверьте рамку.';
+  outline(values)
+}
+function resetField(){
+  editing.start=null;anchor.setAttribute('visibility','hidden');preview(zone());
+  saveField.disabled=true;
+  hint.textContent='Щёлкните по первому углу поля или задайте отступы.'
+}
+choose.onclick=()=>editing?endField():beginField();
+$('#cancelField').onclick=endField;
+$('#repeatField').onclick=resetField;
+$('#fullField').onclick=()=>{editing.start=null;anchor.setAttribute('visibility','hidden');preview([0,0,0,0])};
+saveField.onclick=()=>{
+  if(!editing||saveField.disabled||editing.key!==zoneKey())return;
+  const values=editing.draft;
+  if(!write(editing.key,values))return;
+  endField();
+  notice('Поле сохранено. Отступы от левого края по часовой стрелке — '+values.join(' / ')+' %.')
+};
+function fieldPoint(event){
+  // The bitmap is already oriented by the browser. Exclude object-fit:contain bars.
+  const box=(live?video:canvas).getBoundingClientRect();
+  const {width:w,height:h}=editing;
+  const scale=Math.min(box.width/w,box.height/h);
+  const x=(event.clientX-box.left-box.width/2)/scale+w/2;
+  const y=(event.clientY-box.top-box.height/2)/scale+h/2;
+  const [u,v]=hasMarks()?unprojectSheet(profile.marks,x,y):[x/w,y/h];
+  if(!(x>=0&&x<=w&&y>=0&&y<=h&&u>=0&&u<=1&&v>=0&&v<=1))return;
+  return [Math.round(u*1000),Math.round(v*1000),x,y,scale]
+}
+function pointField(event){
+  if(!editing)return;
+  const click=event.type==='click';
+  if(click)event.stopPropagation();
+  if(!click&&!editing.start)return;
+  const point=fieldPoint(event);
+  if(!point){
+    if(click)hint.textContent=hasMarks()?'Выберите точку внутри синих меток.':'Выберите точку внутри изображения.';
+    return
+  }
+  const [x,y,px,py,scale]=point;
+  if(!editing.start){
+    editing.start=[x,y];
+    anchor.setAttribute('cx',px);anchor.setAttribute('cy',py);anchor.setAttribute('r',5/scale);
+    anchor.setAttribute('visibility','visible');
+    saveField.disabled=true;hint.textContent='Укажите противоположный угол.';
+    return
+  }
+  const [a,b]=editing.start;
+  const values=[Math.min(x,a),Math.min(y,b),1000-Math.max(x,a),1000-Math.max(y,b)].map(v=>v/10);
+  if(click&&Math.abs(x-a)>=100&&Math.abs(y-b)>=100){
+    editing.start=null;anchor.setAttribute('visibility','hidden')
+  }
+  preview(values)
+}
+stage.addEventListener('click',pointField,true);
+stage.addEventListener('pointermove',pointField);
+video.addEventListener('resize',()=>{
+  if(editing&&live&&(video.videoWidth!==editing.width||video.videoHeight!==editing.height)){
+    endField();notice('Размер кадра изменился. Выберите поле ещё раз.',true)
+  }else outline()
+});
 function render(){
   outline();
 
@@ -71,7 +187,10 @@ function render(){
     action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
-  totals();updateDesk()
+  totals();updateDesk();
+  choose.title=fieldError()||'Задать границы подсчёта двумя щелчками';
+  choose.disabled=!!fieldError();
+  if(editing)$('#camera').disabled=$('#photo').disabled=true
 }
 function ready(){
   if(mode==='done'&&source==='photo'&&desk)stop();
@@ -86,6 +205,7 @@ function ready(){
   render()
 }
 function stop(){
+  if(editing)endField();
   stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;frame=blob=null;
   source='';profile=null;state('Камера выключена')
 }
@@ -148,7 +268,7 @@ function draw(){
   })
 }
 async function scan(setup,empty=false){
-  if(busy||!source||sending)return;
+  if(busy||!source||sending||editing)return;
   if(!setup&&!empty&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
   const start=performance.now();busy=true;render();
   try{
@@ -250,33 +370,13 @@ $('#settings').onclick=async()=>{
   '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
   '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
-  const offsets=[];
-  if((isCam()||source==='photo')&&mode==='idle'){
-    const area=document.createElement('fieldset');
-    area.innerHTML='<legend>Отступы рабочей зоны, %</legend>';
-    const current=zone();
-    ['Слева','Сверху','Справа','Снизу'].forEach((text,i)=>{
-      const label=document.createElement('label');label.textContent=text+' ';
-      const input=document.createElement('input');input.type='number';input.min='0';input.max='40';input.value=current[i];offsets.push(input);label.append(input);area.append(label)
-    });
-    const reset=document.createElement('button');
-    reset.type='button';reset.textContent='Всё поле';
-    reset.onclick=()=>{offsets.forEach(e=>e.value=0);outline([0,0,0,0])};
-    area.append(reset);body.append(area)
-
+  if(!fieldError()){
+    action('Отступы рабочей зоны',()=>{modal.close();beginField()},false,body)
+  }else{
+    const help=document.createElement('p');help.textContent=fieldError();body.append(help)
   }
-  if(!offsets.length){
-    const help=document.createElement('p');
-    help.textContent=source?'Для выбора зоны вернитесь к новому кадру и откройте настройки.':'Для выбора зоны включите камеру или откройте фото.';
-    body.append(help)
-  }
-  const margins=()=>offsets.map(e=>Math.max(0,Math.min(40,Number(e.value)||0)));
-  offsets.forEach(e=>e.oninput=()=>outline(margins()));
-  modal.addEventListener('close',()=>outline(),{once:true});
-  const saveZone=()=>{if(offsets.length)write(zoneKey(),margins())};
-  if(live)action('Проверить пустое поле',()=>{saveZone();modal.close();scan(false,true)},false,body);
+  if(live)action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
-    saveZone();
     const changed=selected!==devices.value||marked!==marks.checked;
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
     modal.close();if(changed&&stream){stop();openCamera()}
@@ -317,6 +417,10 @@ $('#log').onclick=()=>{
   }
 };
 document.addEventListener('keydown',e=>{
+  if(editing){
+    if(e.key==='Escape'){e.preventDefault();endField()}
+    return
+  }
   if(sending||e.target.closest('#checkout,input,select')||e.target.id==='sum'||e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'&&mode!=='idle'){ready();return}
   if(e.code==='Space'&&source&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}

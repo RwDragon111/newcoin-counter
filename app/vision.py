@@ -285,8 +285,9 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None):
     # Insets on a marked sheet belong to the rectified plane. Detect the four
     # anchors on the full photo, then restrict segmentation to the selected pixels.
     if zone and (not markers or mode != 'calibrate'):
-        if len(zone)!=4 or not all(type(z) in (int,float) and 0<=z<=40 for z in zone):
-            raise ValueError('Укажите четыре отступа от 0 до 40 процентов.')
+        if (len(zone)!=4 or not all(type(z) in (int,float) and 0<=z<=90 for z in zone)
+                or zone[0]+zone[2]>90 or zone[1]+zone[3]>90):
+            raise ValueError('Оставьте хотя бы 10 % ширины и высоты поля.')
         left,top,right,bottom=zone
         fh,fw=field.shape[:2]
         x,y=round(fw*left/100),round(fh*top/100)
