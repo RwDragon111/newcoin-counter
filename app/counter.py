@@ -1,5 +1,7 @@
 """Loopback-only service for a single cashier. No frames saved or sent onward."""
 import json
+import os
+import threading
 import sys
 import time
 import webbrowser
@@ -14,6 +16,7 @@ from vision import detect
 ROOT = Path(__file__).resolve().parent
 from ledger import Ledger
 VERIFY='--verify' in sys.argv
+INNER = os.environ.pop('NEWCOINS_INNER') if '--node-child' in sys.argv else None
 PORT = 17840 if VERIFY else 17839
 try:
     ledger=Ledger({}) if VERIFY else Ledger()
@@ -29,6 +32,7 @@ ASSETS = {'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css
 
 
 
+ASSETS['/field.js']=('field.js','text/javascript')
 ASSETS['/favicon.svg']=('favicon.svg','image/svg+xml')
 ASSETS['/account.js']=('account.js','text/javascript; charset=utf-8')
 CACHE = {key: ((ROOT / file).read_bytes(), mime) for key,(file,mime) in ASSETS.items()}
@@ -59,7 +63,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def allowed(self):
+        return not INNER or self.headers.get('X-Internal') == INNER
+
     def do_GET(self):
+        if not self.allowed():
+            return self.send_error(403)
         if self.headers.get('Host')!=HOST:
             return self.send_error(403)
         path=self.path.split('?')[0]
@@ -75,7 +84,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(*CACHE[path])
 
     def do_POST(self):
-        if self.headers.get('Host')!=HOST or self.headers.get('Origin')!=URL or self.path not in ('/detect','/ledger','/stop','/google'):
+        paths = ('/detect','/ledger','/stop','/google') + (('/phone',) if INNER else ())
+        if (not self.allowed() or self.headers.get('Host')!=HOST or
+                self.headers.get('Origin')!=URL or self.path not in paths):
             return self.send_error(403)
         try:
             if self.path=='/google':
@@ -104,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
             frame = cv.imdecode(np.frombuffer(self.rfile.read(n),np.uint8),cv.IMREAD_COLOR)
             if frame is None:
                 raise ValueError('Нужен кадр с камеры или фото.')
+            if self.path=='/phone':
+                from phone import phone
+                return self.reply(phone(frame, **options))
             result=detect(frame, **options)
             result['ms']=round((time.perf_counter()-start)*1000)
             self.reply(result)
@@ -114,6 +128,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__=='__main__':
+    if INNER:
+        with LocalServer(('127.0.0.1',0),Handler) as server:
+            HOST = '127.0.0.1:'+str(server.server_port)
+            URL = 'http://'+HOST
+            def monitor_parent():
+                sys.stdin.buffer.read()
+                server.shutdown()
+            threading.Thread(target=monitor_parent,daemon=True).start()
+            print('READY',server.server_port,flush=True)
+            server.serve_forever()
+        sys.exit(0)
     test = '--test' in sys.argv
     try:
         server=LocalServer(('127.0.0.1',PORT), Handler)

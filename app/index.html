@@ -6,7 +6,7 @@
 <section class="viewer">
 <div class="tools"><span id="dot"></span><span id="state">Камера выключена</span><span class="spacer"></span><button id="photo">Из файла</button><input hidden type="file" id="file" accept="image/*"><button id="camera">Включить камеру</button></div>
 <div id="stage">
-<video hidden muted autoplay playsinline></video><canvas hidden></canvas>
+<video hidden muted autoplay playsinline></video><canvas hidden></canvas><svg id="field" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><path fill="#0b142b" fill-opacity=".34" fill-rule="evenodd"/><path fill="none" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>
 <div id="empty"><svg viewBox="0 0 420 142" aria-hidden="true"><path d="M2 31V2H31M389 2H418V31M418 111V140H389M31 140H2V111" stroke="#abb2c0" stroke-width="2" fill="none"/><g id="art"></g></svg>
 <h1>Пять монет для старта</h1><p>Закрепите камеру над столом и выложите<br>ряд от 1 до 20 цифрами вверх.</p><button id="demo">Попробовать на фото</button></div>
 </div>
@@ -39,4 +39,4 @@
 </main>
 <footer><span id="privacy">На этом компьютере · Без отправки в сеть</span><span>Пробел — снимок　 Enter — подтвердить　 Esc — вернуться</span></footer>
 <dialog id="dialog"><div class="dialogTitle"><h2></h2><button id="close" aria-label="Закрыть">×</button></div><div id="body"></div></dialog>
-<script src="/account.js"></script><script src="/app.js"></script></body></html>
+<script src="/field.js"></script><script src="/account.js"></script><script src="/app.js"></script></body></html>

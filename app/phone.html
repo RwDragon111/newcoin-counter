@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f4f0">
+<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/phone.css">
+<title>Ньюкоины · Фото</title></head>
+<body>
+<header><img src="/favicon.svg" width="32" height="32" alt="">Ньюкоины<button id="leave" hidden>Выйти</button></header>
+<main>
+<form id="join">
+  <h1>Подключиться к кассе</h1>
+  <p>Введите одноразовый код из окна запуска на компьютере.</p>
+  <label for="pin">Код подключения</label>
+  <input id="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" placeholder="00000000">
+  <button class="hot">Подключиться</button>
+  <p class="small">Только для доверенной сети Wi-Fi. Фото передаются на компьютер по HTTP без шифрования. Касса не сохраняет снимки.</p>
+</form>
+<section id="desk" hidden>
+  <div class="line"><h1 id="step">Калибровка</h1><button id="reset" hidden>Новый ряд</button></div>
+  <p id="guide"></p>
+  <div id="stage">
+    <div id="empty"><div id="samples"><b>1</b><b>2</b><b>5</b><b>10</b><b>20</b></div>Все четыре точки в кадре</div>
+    <canvas id="image" hidden></canvas><svg id="field" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><path fill="#0b142b" fill-opacity=".34" fill-rule="evenodd"/><path fill="none" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>
+  </div>
+  <div class="line choices">
+    <button id="take">Снять фото</button><button id="pick">Из файла</button>
+    <input hidden id="camera" type="file" accept="image/*" capture="environment">
+    <input hidden id="file" type="file" accept="image/*">
+  </div>
+  <button class="hot" id="scan" disabled>Сверить ряд</button>
+  <div id="receipt" hidden>
+    <div class="line"><div><span id="qty"></span><button id="sum" title="Скопировать сумму"></button></div><button id="copy">Копировать</button></div>
+    <input hidden readonly id="manual" aria-label="Сумма для копирования">
+    <div id="breakdown"></div>
+  </div>
+</section>
+<p id="msg" role="status" aria-live="polite"></p>
+</main>
+<footer>Фото с телефона · Без отправки в Google</footer>
+<script src="/field.js"></script><script src="/phone.js"></script></body></html>

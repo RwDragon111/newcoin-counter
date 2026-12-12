@@ -46,7 +46,14 @@ $('#account').onclick=accounts;
 configureDesk();
 const zoneKey=()=> 'area:'+source;
 const zone=()=>isCam()&&!hasMarks()?read(zoneKey(),[0,0,0,0]):null;
+function outline(offsets=zone()){
+  const w=live?video.videoWidth:frame?.width,h=live?video.videoHeight:frame?.height;
+  const marks=result?.marks||(hasMarks()?profile?.marks:null);
+  showField($('#field'),w,h,marks,offsets,result?.coins.some(edgeCoin))
+}
+video.addEventListener('resize',()=>outline());
 function render(){
+  outline();
 
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=stream?'Выключить':'Включить камеру';
@@ -132,11 +139,6 @@ function draw(){
     ctx.lineWidth=4*scale;ctx.strokeStyle='#142238b0';ctx.stroke();
     ctx.lineWidth=2*scale;ctx.strokeStyle=color;ctx.stroke()
   }
-  if(result.marks)polygon(result.marks,'#73aaff');
-  if(zone()?.some(Boolean)){
-    const [l,t,r,b]=zone();const x=canvas.width/100,y=canvas.height/100;
-    polygon([[l*x,t*y],[(100-r)*x,t*y],[(100-r)*x,(100-b)*y],[l*x,(100-b)*y]],'#73aaff')
-  }
   result.coins.forEach(c=>{
     const color=c.value&&!c.localCheck?'#95e3fc':'#ff9953';polygon(c.points,color);
     const r=16*scale;ctx.beginPath();ctx.arc(c.x,c.y,r,0,Math.PI*2);
@@ -171,10 +173,11 @@ async function scan(setup,empty=false){
     }else{
       counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
       const issues=result.coins.filter(c=>!c.value);
+      const edge=issues.some(edgeCoin);
       const reverse=!profile.learned&&result.coins.some(c=>c.side==='B');
 
       needCheck=!!(source==='photo'||issues.length||result.note||reverse||!sum(counts));
-      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(issues[0].shape||issues[0].uncertain||'')+'. ':'')+
+      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(edge?'Сдвиньте монеты от края внутрь рамки':issues[0].shape||issues[0].uncertain||'')+'. ':'')+
         (result.note||(reverse?'Оборот без отдельной калибровки. Сверьте тёмные монеты.':!sum(counts)?'Нет распознанных монет.':issues.length?'':'Сверьте метки. Исправьте количество кнопками − и +.')),needCheck)
     }
     result.latency=Math.round(performance.now()-start);
@@ -257,7 +260,10 @@ $('#settings').onclick=async()=>{
       const input=document.createElement('input');input.type='number';input.min='0';input.max='40';input.value=current[i];offsets.push(input);label.append(input);area.append(label)
     });body.append(area)
   }
-  const saveZone=()=>{if(offsets.length)write(zoneKey(),offsets.map(e=>Math.max(0,Math.min(40,Number(e.value)||0))))};
+  const margins=()=>offsets.map(e=>Math.max(0,Math.min(40,Number(e.value)||0)));
+  offsets.forEach(e=>e.oninput=()=>{if(live)outline(margins())});
+  modal.addEventListener('close',()=>outline(),{once:true});
+  const saveZone=()=>{if(offsets.length)write(zoneKey(),margins())};
   if(live)action('Проверить пустое поле',()=>{saveZone();modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
     saveZone();
