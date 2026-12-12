@@ -203,12 +203,70 @@ def classify(coins, profile):
         sizes = profile['sizes'] if coin['side']=='A' else profile['back']
         error = np.abs(np.asarray(sizes)-coin['d'])/np.asarray(sizes)
         i,j = error.argsort()[:2]
+        if not coin['shape'] and (error[i] > .093 or error[j]-error[i] <= .038):
+            coin['reject'] = 'size' if error[i] > .093 else 'margin'
+            coin['gap'] = round(float(error[j]-error[i])*100, 1)
         coin['error'] = round(float(error[i])*100,1)
         if not coin['shape'] and error[i] <= .093 and error[j]-error[i] > .038:
             coin['value'] = VALUES[i]
         elif not coin['shape']:
             coin['uncertain'] = 'Промежуточный размер'
     return coins
+
+
+
+def local_twenty(coins, profile):
+    """Only reconsider an intact face between the two largest templates.
+
+    On an unmarked plane the projected width changes smoothly. Fit a local
+    linear approximation from independent accepted faces, never from the
+    candidate or a previous correction. Decline noisy or sparse layouts.
+    """
+    ten, twenty = profile['sizes'][-2:]
+    faces = [c for c in coins if c['side'] == 'A' and not c['shape']]
+    targets = [c for c in faces if c.get('uncertain') and
+               1.04 * ten < c['d'] < .96 * twenty]
+    if not targets:
+        return
+    refs = [c for c in faces if c['value']]
+    values = {c['value'] for c in refs}
+    if len(refs) < 6 or len(values) < 3 or not {10, 20} <= values:
+        return
+    xy = np.array([[c['x'], c['y']] for c in refs], float)
+    scales = np.array([c['d']/FLATS[VALUES.index(c['value'])] for c in refs])
+    # Use observed face widths, not the nominal distance between centres.
+    origin = xy.mean(axis=0)
+    design = np.column_stack(((xy-origin)/twenty, np.ones(len(xy))))
+    inv = np.linalg.pinv(design)
+    fit = inv @ scales
+    residual = scales - design @ fit
+    if np.linalg.matrix_rank(design) != 3 or max(abs(residual/scales)) > .04:
+        return
+    reference = np.median([c['d'] for c in refs if c['value'] == 20])
+    for c in targets:
+        pos = np.array([c['x'], c['y']])
+        near = np.linalg.norm(xy-pos, axis=1) < 2.2*c['d']
+        if sum(near) < 3 or len({r['value'] for r, ok in zip(refs, near) if ok}) < 2:
+            continue
+        weights = np.r_[(pos-origin)/twenty, 1.] @ inv
+        scale = float(weights @ scales)
+        if scale <= 0 or np.linalg.norm(weights) > 1.25:
+            continue
+        # Independent check against nearby faces and the full-size twenty.
+        expected = scale * FLATS[-1]
+        error = abs(c['d']/expected - 1)
+        c['localScale'] = round(scale, 3)
+        c['localError20'] = round(float(100*error), 1)
+        if not .80 < expected/reference < .94 or error > .04:
+            continue
+        if abs(np.median(scales[near])/scale - 1) > .075:
+            continue
+        if any(np.hypot(c['x']-r['x'], c['y']-r['y']) < .49*(c['d']+r['d'])
+               for r in coins if r is not c):
+            continue
+        c['value'] = 20
+        c['localCheck'] = True
+        del c['uncertain']
 
 
 def detect(frame, mode='scan', profile=None, markers=False, zone=None):
@@ -259,6 +317,9 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None):
                     if np.hypot(a['x']-b['x'], a['y']-b['y']) < .385*(a['d']+b['d']):
                         for c in (a,b):
                             c.update(shape='Сильное перекрытие. Раздвиньте монеты.',value=None)
+            local_twenty(coins, profile)
     level = float(np.median(field[::8, ::8, 1]))
     note = 'Очень тёмный фон. Проверьте обороты или подложите белый лист.' if level <= 75 else ''
+    if any(c.get('localCheck') for c in coins):
+        note = (note + ' Сверьте 20 с оранжевой меткой. Размер уточнён по соседним монетам.').strip()
     return dict(coins=coins, profile=profile, marks=marks, note=note, level=level)

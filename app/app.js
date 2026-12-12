@@ -138,7 +138,7 @@ function draw(){
     polygon([[l*x,t*y],[(100-r)*x,t*y],[(100-r)*x,(100-b)*y],[l*x,(100-b)*y]],'#73aaff')
   }
   result.coins.forEach(c=>{
-    const color=c.value?'#95e3fc':'#ff9953';polygon(c.points,color);
+    const color=c.value&&!c.localCheck?'#95e3fc':'#ff9953';polygon(c.points,color);
     const r=16*scale;ctx.beginPath();ctx.arc(c.x,c.y,r,0,Math.PI*2);
     ctx.fillStyle='#171e29';ctx.fill();ctx.strokeStyle=color;ctx.stroke();
     ctx.font='bold '+17*scale+'px Segoe UI';ctx.fillStyle=color;ctx.textAlign='center';
@@ -200,12 +200,20 @@ canvas.onclick=e=>{
   const x=(e.clientX-box.left-box.width/2)/k+canvas.width/2,y=(e.clientY-box.top-box.height/2)/k+canvas.height/2;
   const coin=result.coins.find(c=>Math.hypot(x-c.x,y-c.y)<Math.max(20/k,Math.min(c.d*.44,60/k)));
   if(!coin)return;
-  const body=dialog('Исправить метку','<p>'+(coin.shape||coin.uncertain||'Укажите номинал')+'</p>');
+  const body=dialog('Исправить метку','');
+  const detail=document.createElement('p');
+  let reason=coin.shape||coin.uncertain||'Укажите номинал';
+  if(coin.localCheck)reason='Сверьте 20. Отклонение от местного размера '+coin.localError20+'%.';
+  else if(!coin.shape&&coin.reject)reason=coin.reject==='size'
+    ?'Размер отличается от ближайшего образца на '+coin.error+'%.'
+    :'Два близких номинала. Разница ошибок '+coin.gap+' п. п.';
+  if(coin.localCheck||!coin.value)reason+=' Размер по контуру '+Math.round(coin.d)+' пикс.';
+  detail.textContent=reason;body.append(detail);
   for(const n of [...values,0])action(n||'Пропустить',()=>{
     const before=coin.value;
     if(before&&counts[values.indexOf(before)]>0)counts[values.indexOf(before)]--;
     if(n)counts[values.indexOf(n)]++;
-    coin.value=n;edits.push((before||'?')+' → '+n);modal.close();draw();totals();
+    coin.value=n;delete coin.localCheck;edits.push((before||'?')+' → '+n);modal.close();draw();totals();
     notice('Проверьте итог и поправки перед записью.')
   },false,body)
 };
