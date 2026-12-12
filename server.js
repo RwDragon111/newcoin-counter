@@ -131,6 +131,12 @@ export function phones(net,call,show,clock=Date.now){
       const body=await read(req,4000000);
       if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
       const opts={mode:req.url.slice(1),sizes:req.url==='/count'?s.profile:null};
+      if(req.url==='/count'){
+        const raw=req.headers['x-zone']??'0,0,0,0';
+        if(!/^\d{1,2}(,\d{1,2}){3}$/.test(raw)||raw.split(',').some(n=>Number(n)>40))
+          return reject(res,400,'Проверьте отступы поля.');
+        opts.zone=raw.split(',').map(Number);
+      }
       const out=await call('/phone',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
       if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
       const {coins,marks,sizes,note}=JSON.parse(out.bytes);

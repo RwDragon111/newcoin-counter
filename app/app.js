@@ -44,12 +44,12 @@ function totals(){
 }
 $('#account').onclick=accounts;
 configureDesk();
-const zoneKey=()=> 'area:'+source;
-const zone=()=>isCam()&&!hasMarks()?read(zoneKey(),[0,0,0,0]):null;
+const zoneKey=()=> (hasMarks()?'area:plate:':'area:')+source;
+const zone=()=>isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null;
 function outline(offsets=zone()){
   const w=live?video.videoWidth:frame?.width,h=live?video.videoHeight:frame?.height;
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
-  showField($('#field'),w,h,marks,offsets,result?.coins.some(edgeCoin))
+  showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,result?.coins.some(edgeCoin))
 }
 video.addEventListener('resize',()=>outline());
 function render(){
@@ -251,17 +251,27 @@ $('#settings').onclick=async()=>{
   '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
   const offsets=[];
-  if(isCam()&&!hasMarks()){
+  if((isCam()||source==='photo')&&mode==='idle'){
     const area=document.createElement('fieldset');
     area.innerHTML='<legend>Отступы рабочей зоны, %</legend>';
     const current=zone();
     ['Слева','Сверху','Справа','Снизу'].forEach((text,i)=>{
       const label=document.createElement('label');label.textContent=text+' ';
       const input=document.createElement('input');input.type='number';input.min='0';input.max='40';input.value=current[i];offsets.push(input);label.append(input);area.append(label)
-    });body.append(area)
+    });
+    const reset=document.createElement('button');
+    reset.type='button';reset.textContent='Всё поле';
+    reset.onclick=()=>{offsets.forEach(e=>e.value=0);outline([0,0,0,0])};
+    area.append(reset);body.append(area)
+
+  }
+  if(!offsets.length){
+    const help=document.createElement('p');
+    help.textContent=source?'Для выбора зоны вернитесь к новому кадру и откройте настройки.':'Для выбора зоны включите камеру или откройте фото.';
+    body.append(help)
   }
   const margins=()=>offsets.map(e=>Math.max(0,Math.min(40,Number(e.value)||0)));
-  offsets.forEach(e=>e.oninput=()=>{if(live)outline(margins())});
+  offsets.forEach(e=>e.oninput=()=>outline(margins()));
   modal.addEventListener('close',()=>outline(),{once:true});
   const saveZone=()=>{if(offsets.length)write(zoneKey(),margins())};
   if(live)action('Проверить пустое поле',()=>{saveZone();modal.close();scan(false,true)},false,body);

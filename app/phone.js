@@ -3,7 +3,39 @@ const el=id=>document.getElementById(id);
 const canvas=el('image'),ctx=canvas.getContext('2d');
 let session='',calibrated=false,shot=null,amount=0,working=false,valid=false;
 const say=t=>{el('msg').textContent=t};
+const areaKey='newcoins:phone:field:v1';
+let zone=[0,0,0,0],corners=null,clean=null;
+try{
+  const saved=JSON.parse(localStorage.getItem(areaKey));
+  if(Array.isArray(saved)&&saved.length===4&&saved.every(n=>Number.isInteger(n)&&n>=0&&n<=40))zone=saved;
+}catch{}
+function updateZone(){
+  const [l,t,r,b]=zone;
+  el('areaSize').textContent=zone.some(Boolean)?(100-l-r)+' × '+(100-t-b)+'%':'Всё поле';
+  if(corners)showField(el('field'),canvas.width,canvas.height,corners,zone);
+}
+function adjust(){
+  try{localStorage.setItem(areaKey,JSON.stringify(zone))}catch{}
+  if(clean&&!el('receipt').hidden){
+    ctx.drawImage(clean,0,0);
+    amount=0;el('receipt').hidden=el('manual').hidden=true;
+    el('scan').hidden=false;valid=true;
+  }
+  updateZone();update();
+  say(corners?'Зона изменена. Нажмите «Посчитать».':'Снимите монеты для подсчёта.');
+}
+const sliders=['Слева','Сверху','Справа','Снизу'].map((name,i)=>{
+  const label=document.createElement('label'),input=document.createElement('input'),out=document.createElement('output');
+  input.type='range';input.min=0;input.max=40;input.value=zone[i];input.setAttribute('aria-label',name);
+  out.textContent=zone[i]+'%';
+  input.oninput=()=>{zone[i]=Number(input.value);out.textContent=input.value+'%';adjust()};
+  label.append(name,input,out);el('margins').append(label);
+  return input;
+});
+el('whole').onclick=()=>sliders.forEach(input=>{input.value=0;input.oninput()});
+updateZone();
 function clear(){
+  corners=null;clean=null;
   shot=null;valid=false;amount=0;
   el('manual').value='';el('sum').textContent='';
   el('qty').textContent='';el('breakdown').replaceChildren();
@@ -19,6 +51,8 @@ function update(){
   el('desk').hidden=!session;
   el('leave').hidden=!session;
   el('reset').hidden=!calibrated;
+  el('zonePanel').hidden=!calibrated;
+  sliders.forEach(s=>s.disabled=working);
   el('step').textContent=calibrated?'Подсчёт':'Калибровка';
   el('guide').textContent=calibrated?'Монеты цифрами вверх в один слой. Оставьте видимыми все четыре точки поля A4.':
     'На компьютере откройте «Настройка» → «Распечатать поле A4». Снимите на нём ряд 1, 2, 5, 10, 20 цифрами вверх. После выбора фото отправится на кассу для проверки границ.';
@@ -45,6 +79,7 @@ async function post(path,body){
   }
   const headers={'Content-Type':path==='/pair'?'text/plain':'image/jpeg'};
   if(session)headers['X-Session']=session;
+  if(path==='/count')headers['X-Zone']=zone.join(',');
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);
   let r;
   try{r=await fetch(path,{method:'POST',headers,body,signal:ctrl.signal,credentials:'omit',redirect:'error'})}
@@ -87,8 +122,13 @@ async function prepare(file){
   shot=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.91));
   if(!shot||shot.size>4000000)throw Error('Снимок слишком большой. Выберите меньший JPEG.');
   const data=await post('/field',shot);
-  showField(el('field'),canvas.width,canvas.height,data.marks);
-  valid=true;say('Рамка должна пройти по центрам четырёх точек.');
+  if(calibrated){
+    corners=data.marks;updateZone();
+    clean=document.createElement('canvas');clean.width=canvas.width;clean.height=canvas.height;
+    clean.getContext('2d').drawImage(canvas,0,0);
+  }else showField(el('field'),canvas.width,canvas.height,data.marks);
+  valid=true;
+  say(calibrated?'Проверьте рамку. Её можно изменить в «Зоне подсчёта».':'Рамка должна пройти по центрам четырёх точек.');
 }
 for(const [btn,id] of [['take','camera'],['pick','file']]){
   el(btn).onclick=()=>el(id).click();
@@ -115,10 +155,10 @@ el('scan').onclick=()=>work(async()=>{
   if(!valid)return;
   const {marks,coins,note}=await post(calibrated?'/count':'/row',shot);
   const edge=coins.some(edgeCoin);
-  showField(el('field'),canvas.width,canvas.height,marks,null,edge);
-  draw(coins);shot=null;valid=false;el('scan').hidden=true;
+  showField(el('field'),canvas.width,canvas.height,marks,calibrated?zone:null,edge);
+  draw(coins);valid=false;el('scan').hidden=true;
   if(!calibrated){
-    calibrated=true;say('Ряд распознан. Сверьте метки и снимите монеты для подсчёта.');
+    shot=null;calibrated=true;say('Ряд распознан. Сверьте метки и снимите монеты для подсчёта.');
     return;
   }
   const accepted=coins.filter(c=>c.value);

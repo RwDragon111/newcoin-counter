@@ -90,6 +90,27 @@ def mobile(browser,proc,width,height):
     load([(60,424,20,False)])
     expect(a.locator('#msg')).to_contain_text('от края')
     expect(a.locator('#sum')).to_have_text('0 НК')
+    # With the sheet tilted and EXIF rotated, choose a narrower active area.
+    load([(195,240,20,False),(390,500,5,False),(800,500,10,False)],True)
+    expect(a.locator('#sum')).to_have_text('35 НК')
+    a.locator('#zonePanel summary').click()
+    a.locator('#margins input').first.fill('30')
+    expect(a.locator('#receipt')).to_be_hidden()
+    assert b.locator('#margins input').first.input_value()=='0'
+    assert a.evaluate("JSON.parse(localStorage.getItem('newcoins:phone:field:v1'))[0]===30")
+    from vision import plane
+    import numpy as np
+    corners = plane(synthetic([(195,240,20,False),(390,500,5,False),(800,500,10,False)],shift=45))[1]
+    projected = cv.perspectiveTransform(np.float32([[[390,0],[1300,0],[1300,850],[390,850]]]),corners)
+    path=a.locator('#field path').last.get_attribute('d')
+    rendered=np.array([float(n) for n in re.findall(r'[-\d.]+',path)]).reshape(1,4,2)
+    assert np.max(np.abs(rendered-projected))<3
+    a.click('#scan')
+    expect(a.locator('#sum')).to_have_text('10 НК')
+    expect(a.locator('#msg')).to_contain_text('от края')
+    a.click('#whole')
+    a.click('#scan')
+    expect(a.locator('#sum')).to_have_text('35 НК')
     assert not messages,messages
     a.click('#leave')
     expect(a.locator('#pin')).to_be_visible()

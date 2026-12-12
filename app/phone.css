@@ -29,3 +29,12 @@ b{display:inline-grid;place-items:center;width:32px;aspect-ratio:1;background:#f
 #breakdown{padding-top:12px;border-top:1px solid #eee;text-align:center;margin-top:8px;font-variant-numeric:tabular-nums}
 #breakdown b{display:grid;margin:0 auto 4px}
 @media(max-width:360px){body{padding-inline:12px}#samples b{max-width:40px}#receipt{padding:10px}}
+
+#zonePanel{margin-top:10px;border-bottom:1px solid #d8dadb;padding-bottom:6px}
+#zonePanel summary{cursor:pointer;padding:10px 0;font-weight:600}
+#areaSize{float:right;font-size:14px;color:#525d70;font-weight:400}
+#zonePanel p{font-size:14px;margin:6px 0}
+#margins label{display:grid;align-items:center;grid-template-columns:64px minmax(72px,1fr) 43px;gap:10px;min-height:42px}
+#margins input{accent-color:#ce461c;padding:0;margin:0;min-height:40px;width:100%}
+#margins output{text-align:right;font-variant-numeric:tabular-nums}
+#whole{margin:6px 0}

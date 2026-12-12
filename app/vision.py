@@ -145,12 +145,16 @@ def measure(frame, inverse=None, minimum=24,profile=None):
             if area < .50*ha or min(a,b) < .32*max(a,b):
                 continue
             border=min(x, y, w-x-bw, h-y-bh)
-            if border<=2 and (min(a,b)<max(a,b)*.58 or roundness<.81 or size>min(w,h)*.37):
-                continue
+            if border<=2:
+                # A half coin has aspect ~0.5 and circularity ~0.74. Keep
+                # plausible fragments as warnings only, ignoring long sheet edges.
+                limit=max(profile['sizes'][-1],profile['back'][-1])*1.25 if profile else min(w,h)*.37
+                if min(a,b)<max(a,b)*.38 or roundness<.64 or size>limit:
+                    continue
             if area<.78*ha and size<minimum*1.55:
                 continue
             reason = ''
-            if min(x, y, w-x-bw, h-y-bh) < max(2, .04*size):
+            if border <= max(2, .04*size):
                 reason = 'Край кадра'
             elif min(a,b) < .81*max(a,b) or area < .91*ha or roundness < .895:
                 reason = 'Форма или наложение'
@@ -278,11 +282,18 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None):
         raise ValueError('Поле или разрешение изменилось. Повторите настройку.')
     if profile and markers and np.max(np.linalg.norm(np.array(profile['marks'])-marks,axis=1)) > .045*min(w,h):
         raise ValueError('Камера сдвинулась. Верните её на место или повторите настройку.')
-    if zone and not markers:
-        left,top,right,bottom=(max(0,min(40,float(z))) for z in zone)
-        x,y,x2,y2=round(w*left/100),round(h*top/100),w-round(w*right/100),h-round(h*bottom/100)
-        field=frame[y:y2,x:x2]
-        inv=np.array([[1.,0,x],[0,1.,y],[0,0,1.]])
+    # Insets on a marked sheet belong to the rectified plane. Detect the four
+    # anchors on the full photo, then restrict segmentation to the selected pixels.
+    if zone and (not markers or mode != 'calibrate'):
+        if len(zone)!=4 or not all(type(z) in (int,float) and 0<=z<=40 for z in zone):
+            raise ValueError('Укажите четыре отступа от 0 до 40 процентов.')
+        left,top,right,bottom=zone
+        fh,fw=field.shape[:2]
+        x,y=round(fw*left/100),round(fh*top/100)
+        x2,y2=fw-round(fw*right/100),fh-round(fh*bottom/100)
+        field=field[y:y2,x:x2]
+        translate=np.array([[1.,0,x],[0,1.,y],[0,0,1.]])
+        inv=inv@translate if markers else translate
     minimum = profile['sizes'][0]*.47 if profile else min(field.shape[:2])*.036
     coins = measure(field, inv, max(16, minimum),profile)
     if mode=='empty':

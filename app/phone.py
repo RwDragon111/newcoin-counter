@@ -3,7 +3,7 @@ import numpy as np
 from vision import plane, detect
 
 
-def phone(frame, mode, sizes=None):
+def phone(frame, mode, sizes=None, zone=None):
     h, w = frame.shape[:2]
     if max(w, h) > 2048 or min(w, h) < 480 or mode not in ('field', 'row', 'count'):
         raise ValueError('Снимите всё поле крупнее. Минимум 480 пикселей по короткой стороне.')
@@ -27,7 +27,7 @@ def phone(frame, mode, sizes=None):
         raise ValueError('Сначала снимите ряд.')
     # Markers restore the same 5 px/mm plane, regardless of sensor or zoom.
     profile = dict(resolution=[w,h], marks=marks, sizes=sizes, back=sizes)
-    result = detect(frame, profile=profile, markers=True)
+    result = detect(frame, profile=profile, markers=True, zone=zone)
     coins = result['coins']
     for coin in coins:
         if coin['side'] == 'B' and not coin['shape']:
