@@ -4,14 +4,16 @@ const canvas=el('image'),ctx=canvas.getContext('2d');
 let draft=null,session='',calibrated=false,shot=null,amount=0,working=false,valid=false;
 const say=t=>{el('msg').textContent=t};
 const areaKey='newcoins:phone:field:v1';
-let zone=[0,0,0,0],corners=null,clean=null;
+let points=null,zone=[0,0,0,0],corners=null,clean=null;
 try{
   const saved=JSON.parse(localStorage.getItem(areaKey));
-  if(Array.isArray(saved)&&saved.length===4&&saved.every(n=>Number.isInteger(n)&&n>=0&&n<=40))zone=saved;
+  if(saved?.v===2&&validQuad(saved.points))zone=saved;
+  else if(Array.isArray(saved)&&saved.length===4&&saved.every(n=>Number.isInteger(n)&&n>=0&&n<=40))zone=saved;
 }catch{}
 function updateZone(){
-  const [l,t,r,b]=zone;
-  el('areaSize').textContent=zone.some(Boolean)?(100-l-r)+' × '+(100-t-b)+'%':'Всё поле';
+  const [l,t,r,b]=zone.v===2?[0,0,0,0]:zone;
+  el('margins').hidden=zone.v===2||!!points;
+  el('areaSize').textContent=zone.v===2?'Четыре угла':zone.some(Boolean)?(100-l-r)+' × '+(100-t-b)+'%':'Всё поле';
   if(corners)showField(el('field'),canvas.width,canvas.height,corners,zone);
 }
 function adjust(){
@@ -26,16 +28,47 @@ function adjust(){
 }
 const sliders=['Слева','Сверху','Справа','Снизу'].map((name,i)=>{
   const label=document.createElement('label'),input=document.createElement('input'),out=document.createElement('output');
-  input.type='range';input.min=0;input.max=40;input.value=zone[i];input.setAttribute('aria-label',name);
-  out.textContent=zone[i]+'%';
+  input.type='range';input.min=0;input.max=40;input.value=zone[i]??0;input.setAttribute('aria-label',name);
+  out.textContent=input.value+'%';
   input.oninput=()=>{zone[i]=Number(input.value);out.textContent=input.value+'%';adjust()};
   label.append(name,input,out);el('margins').append(label);
   return input;
 });
-el('whole').onclick=()=>sliders.forEach(input=>{input.value=0;input.oninput()});
+el('whole').onclick=()=>{
+  zone=[0,0,0,0];sliders.forEach(input=>{input.value=0;input.nextElementSibling.textContent='0%'});adjust()
+};
+function editArea(next){
+  points=next;
+  el('corners').replaceChildren();
+  el('chooseArea').textContent=next?'Повторить':'Выбрать поле';
+  el('saveArea').hidden=el('cancelArea').hidden=!next;
+  updateZone();update()
+}
+el('chooseArea').onclick=()=>{
+  editArea([]);say('Укажите четыре точки по периметру внутри синих меток.')
+};
+el('cancelArea').onclick=()=>{editArea(null);say('Оставлено прежнее поле.')};
+el('saveArea').onclick=()=>{
+  if(!validQuad(points))return;
+  zone={v:2,points};editArea(null);adjust()
+};
+el('stage').onclick=e=>{
+  if(!points||points.length===4||!corners)return;
+  const matrix=el('field').getScreenCTM();
+  const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());
+  const uv=unprojectSheet(corners,x,y);
+  if(!uv.every(v=>v>=0&&v<=1)){say('Коснитесь внутри меток.');return}
+  points.push(uv.map(n=>Math.round(n*1000)/10));
+  const ok=validQuad(points);
+  const path=fieldPath(points,corners,canvas.width,canvas.height);
+  showField(el('field'),canvas.width,canvas.height,corners,ok?{v:2,points}:null);
+  drawCorners(el('corners'),path,points.length,matrix.a,ok);
+  el('saveArea').disabled=!ok;
+  say(points.length<4?'Следующий угол · '+(points.length+1)+' из 4':ok?'Проверьте и сохраните поле.':'Недопустимое поле. Нажмите «Повторить».')
+};
 updateZone();
 function clear(){
-  draft=null;corners=null;clean=null;
+  draft=null;corners=null;clean=null;editArea(null);
   shot=null;valid=false;amount=0;
   el('manual').value='';el('sum').textContent='';
   el('qty').textContent='';el('breakdown').replaceChildren();
@@ -63,7 +96,10 @@ function update(){
   el('samples').hidden=calibrated;
   el('scan').textContent=calibrated?'Посчитать':'Сверить ряд';
   document.querySelectorAll('button').forEach(b=>b.disabled=working);
-  el('scan').disabled=working||!valid;
+  el('scan').disabled=working||!valid||!!points;
+  el('chooseArea').disabled=working||!corners;
+  el('whole').disabled=working||!!points;
+  el('saveArea').disabled=working||!validQuad(points);
 }
 async function work(fn){
   if(working)return;
@@ -85,7 +121,7 @@ async function post(path,body){
   if(session)headers['X-Session']=session;
   if(path==='/row')headers['X-Layout']=el('layout').value;
   if(path==='/confirm-row')headers['X-Draft']=draft;
-  if(path==='/count')headers['X-Zone']=zone.join(',');
+  if(path==='/count')headers['X-Zone']=zone.v===2?JSON.stringify(zone):zone.join(',');
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);
   let r;
   try{r=await fetch(path,{method:'POST',headers,body,signal:ctrl.signal,credentials:'omit',redirect:'error'})}

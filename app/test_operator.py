@@ -63,20 +63,28 @@ STREAM = """(()=>{
    };
    return
  }
+ navigator.mediaDevices.enumerateDevices=async()=>['rear','second','front-id'].map((deviceId,i)=>({
+   deviceId,label:'Test input '+i,kind:'videoinput'
+ }));
  navigator.mediaDevices.getUserMedia=async ({video})=>{
-   if(video.facingMode?.ideal!=='environment')throw Error('Rear camera expected');
-   if(video.frameRate?.ideal!==30)throw Error('Expected 30 fps target');
+   window.lastConstraints=video;
+   if(window.deny)throw new DOMException('blocked','NotAllowedError');
+   if(window.stale)throw new DOMException('missing','OverconstrainedError');
+   const device=video.deviceId?.exact||(video.facingMode?.ideal==='user'?'front-id':'rear');
+   const rate=video.frameRate?.ideal||30;
    if(!window.portrait){
      const width=video.width?.ideal||1280;
      if(surface.width!==width){surface.width=width;surface.height=width*9/16}
    }
-   const stream=surface.captureStream(video.frameRate.ideal);
+   const stream=surface.captureStream(rate);
    const track=stream.getVideoTracks()[0];tracks.push(track);
    const timer=setInterval(()=>{
      if(track.readyState==='ended'){clearInterval(timer);return}
      surface.getContext('2d').fillRect((performance.now()/10)%80,0,5,5)
-   },1000/video.frameRate.ideal);
-   stream.getVideoTracks()[0].getSettings=()=>({deviceId:'rear'});
+   },1000/rate);
+   stream.getVideoTracks()[0].getSettings=()=>({deviceId:device,facingMode:device==='front-id'?'user':'environment',frameRate:rate,
+      width:surface.width,height:surface.height,focusDistance:1,exposureTime:8});
+    if(window.late)await new Promise(r=>setTimeout(r,700));
    setTimeout(()=>surface.getContext('2d').drawImage(surface,0,0),50);
    return stream
  }
@@ -181,6 +189,8 @@ def test():
                 page=ctx.new_page()
                 page.set_default_timeout(5500)
                 page.goto(PHONE)
+                name='Касса '+str(width)
+                page.fill('#phoneName',name)
                 page.fill('#pin',newcode)
                 page.click('#join button')
                 page.wait_for_selector('#camera')
@@ -198,6 +208,7 @@ def test():
                 assert label and label in page.locator('#body').inner_text()
                 assert page.evaluate('''async()=> (await fetch('/sale',{method:'POST',headers:{
                   ...operatorHeaders,'Content-Type':'application/json'},body:'{}'})).status===422''')
+                label=name+' · '+label
                 desktop.get_by_text('Обновить телефоны',exact=True).click()
                 desktop.get_by_text('Подтвердить '+label,exact=True).click()
                 desktop.get_by_text('Отозвать '+label,exact=True).wait_for()
@@ -212,6 +223,21 @@ def test():
                 return page
 
             a,b=connect(390),connect(412)
+            # Names can coincide. Grants follow the random session label.
+            b.click('#settings')
+            b.fill('#phoneName','Касса 390')
+            b.get_by_text('Сохранить имя',exact=True).click()
+            expect(b.locator('#body')).to_contain_text('Имя сохранено')
+            b.click('#close')
+            desktop.get_by_text('Обновить телефоны',exact=True).click()
+            for phone in [a,b]:
+                label=phone.evaluate('deviceLabel')
+                desktop.get_by_text('Отозвать Касса 390 · '+label,exact=True).wait_for()
+            assert a.evaluate('deviceLabel')!=b.evaluate('deviceLabel')
+            for payload in [{'name':' '},{'name':'A'*33},{'name':'new','device':a.evaluate('deviceLabel')}]:
+                b.wait_for_timeout(300)
+                assert b.evaluate("""async data=>(await fetch('/name',{method:'POST',
+                    headers:{...operatorHeaders,'Content-Type':'application/json'},body:JSON.stringify(data)})).status""",payload)==400
             if webkit and not a.evaluate("!!navigator.mediaDevices && !!document.createElement('canvas').captureStream"):
                 # Windows WebKit may ship without MediaStream. Exercise the same
                 # operator screen with oriented JPEGs in that case.
@@ -224,14 +250,16 @@ def test():
                         area=a.locator('#stage')
                         assert abs(area.bounding_box()['width']/area.bounding_box()['height']-16/9)<.02
                         area.tap(position=dict(x=300,y=170))
+                        area.tap(position=dict(x=50,y=170))
                         area.tap(position=dict(x=50,y=35))
-                        assert a.evaluate('!editing.start && editing.draft[0]>10')
+                        area.tap(position=dict(x=300,y=35))
+                        assert a.evaluate('editing.draft.v===2 && editing.draft.points[1][0]>10')
                         a.click('#cancelField')
                     a.click('#actions .primary')
                     if i==8:a.get_by_text('Сохранить ряд',exact=True).click()
                 expect(a.locator('#sum')).to_have_text('76')
                 browser.close()
-                print('WebKit without MediaStream: verified test transport, pairing UI, device grants, wide layout, two taps, JPEG 76 OK')
+                print('WebKit without MediaStream: verified test transport, pairing UI, device grants, wide layout, four taps, JPEG 76 OK')
                 return
             def paint(page,i):
                 page.evaluate('x=>paint(x)',base64.b64encode(images()[i]).decode())
@@ -276,10 +304,11 @@ def test():
                 assert abs(box['width']/box['height']-16/9)<.02
                 assert all(abs(media[k]-box[k])<1.5 for k in box),(media,box)
                 assert b.evaluate('getComputedStyle(video).objectFit==="cover"')
-                for u,v in ((.9,.8),(.15,.1)):
+                for u,v in ((.9,.8),(.15,.8),(.15,.1),(.9,.1)):
+                    box=b.locator('#stage').bounding_box()
                     b.touchscreen.tap(box['x']+box['width']*u,box['y']+box['height']*v)
-                assert b.evaluate('!editing.start')
-                assert b.evaluate("editing.draft.every((v,i)=>Math.abs(v-[15,10,10,20][i])<1.1)")
+                assert b.evaluate('editing.points.length===4'),(width,box,b.evaluate('editing.points'))
+                assert b.evaluate("editing.draft.points.flat().every((v,i)=>Math.abs(v-[90,80,15,80,15,10,90,10][i])<1.1)")
                 b.click('#cancelField')
             def background(page,hidden):
                 page.evaluate("""hidden=>{
@@ -387,7 +416,7 @@ def test():
             with ThreadPoolExecutor(2) as pool:
                 assert sorted(pool.map(race,[False,True]))==['duplicate','sent']
             assert (folder/'app'/'sent').read_text().splitlines().count('2 22')==1
-            label=a.evaluate('deviceLabel')
+            label='Касса 390 · '+a.evaluate('deviceLabel')
             desktop.get_by_text('Отозвать '+label,exact=True).click()
             desktop.get_by_text('Подтвердить '+label,exact=True).wait_for()
             assert a.evaluate('async()=>!(await operatorDesk())')
@@ -445,30 +474,102 @@ def test():
             expect(a.locator('#message')).to_contain_text('Нет ответа кассы',timeout=19000)
             a.get_by_text('Посчитать',exact=True).click()
             expect(a.locator('#sum')).to_have_text('76')
+            a.click('#actions button:first-child')
+            a.click('#settings')
+            a.check('#onDemand')
+            a.check('#diagnostics')
+            a.click('dialog .primary')
+            expect(a.locator('#state')).to_contain_text('Стоп-кадр')
+            assert a.evaluate("!stream && tracks.every(t=>t.readyState==='ended')")
+            # Change the scene after aiming. The frozen preview contains 76.
+            show(rows[3:4])
+            requests=[]
+            a.on('request',lambda r:requests.append(1) if r.url.endswith('/scan') else None)
+            a.evaluate("()=>{scan(false);scan(false)}")
+            expect(a.locator('#sum')).to_have_text('10')
+            assert a.evaluate("!stream && !live && result.frameMs>0 && result.latency>=result.frameMs")
+            print('Fresh frame/total ms',a.evaluate('[result.frameMs,result.latency]'),flush=True)
+            a.click('#actions button:first-child')
+            a.evaluate('window.deny=true')
+            a.click('#actions .primary')
+            expect(a.locator('#message')).to_contain_text('Разрешите')
+            a.evaluate('window.deny=false;window.late=true')
+            a.click('#actions .primary')
+            background(a,True)
+            background(a,False)
+            a.wait_for_timeout(650)
+            assert a.evaluate("!busy && !stream && tracks.every(t=>t.readyState==='ended')")
+            assert len(requests)==1
+            a.evaluate('window.late=false; video.requestVideoFrameCallback=()=>-1')
+            a.click('#actions .primary')
+            expect(a.locator('#message')).to_contain_text('свежий кадр',timeout=7000)
+            assert len(requests)==1 and a.evaluate("tracks.every(t=>t.readyState==='ended')")
+            a.evaluate('delete video.requestVideoFrameCallback')
+            show(rows)
+            a.select_option('#layout','double')
+            a.get_by_text('Настроить',exact=True).click()
+            a.get_by_text('Сохранить оба ряда',exact=True).click()
+            assert a.evaluate('profile.learned && !stream')
+            # Send a quadrilateral through the actual operator API on a new frame.
+            a.click('#chooseField')
+            a.locator('#stage').scroll_into_view_if_needed()
+            for u,v in ((.1,.06),(.96,.06),(.96,.94),(.3,.94)):
+                box=a.locator('#stage').bounding_box()
+                a.touchscreen.tap(box['x']+box['width']*u,box['y']+box['height']*v)
+            a.click('#saveField')
+            assert a.evaluate('zone().v===2')
+            a.get_by_text('Посчитать',exact=True).click()
+            expect(a.locator('#actions button:first-child')).to_have_text('Заново')
+            assert a.evaluate('result.coins.some(edgeCoin) && sum(counts)<76')
+            a.click('#actions button:first-child')
+            a.evaluate('window.stale=true')
+            a.click('#settings')
+            a.select_option('#devices','second')
+            a.click('dialog .primary')
+            expect(a.locator('#message')).to_contain_text('недоступна')
+            assert a.evaluate('!read("device") && !stream')
+            a.evaluate('window.stale=false')
+            a.click('#account')
+            a.get_by_text('Выйти с телефона',exact=True).click()
+            expect(a.locator('#phoneName')).to_have_value('Касса 390')
+            a.fill('#pin',newcode)
+            a.click('#join button')
+            expect(a.locator('#camera')).to_be_visible()
+            a.click('#account')
+            a.get_by_text('Проверить доступ',exact=True).wait_for()
+            assert a.evaluate('deviceName==="Касса 390" && !desk')
+            a.click('#close')
+            print('Fresh-frame timeout, stale device, quadrilateral, name and rejoin OK',flush=True)
             if os.getenv('CAMERA_BENCH'):
                 for url in (PHONE+'/bench.html',PHONE):
-                    for setting in ('auto','720','1080'):
+                    for setting,device in [('native',''),('native','front'),('native','rear'),('native','second'),('720',''),('1080','')]:
                         a.goto(url)
                         minimal=url.endswith('html')
                         if minimal:
-                            a.select_option('select',setting)
+                            a.select_option('select[aria-label="Разрешение"]',setting)
+                            a.select_option('#choice',device)
                             a.click('#run')
                             expect(a.locator('#export')).to_be_enabled()
                         else:
                             a.click('#settings')
+                            a.uncheck('#onDemand')
+                            a.select_option('#devices',device)
                             a.select_option('#preset',setting)
                             a.check('#diagnostics')
                             a.click('dialog .primary')
                             a.click('#camera')
                             expect(a.locator('video')).to_be_visible()
-                        a.wait_for_timeout(4700)
+                        if setting=='native':
+                            assert a.evaluate("!('width' in lastConstraints || 'height' in lastConstraints || 'frameRate' in lastConstraints)")
+                        a.wait_for_timeout(4150)
                         with a.expect_download() as event:
                             a.click('#export' if minimal else '#downloadStats')
                         data=event.value.path().read_text('utf8')
                         assert not any(key in data for key in ('deviceId','groupId','rear','token','cookie','image'))
                         records=[s for s in json.loads(data) if not s['paused']]
                         assert len(records)>=3 and all(s['activeStreams']==1 for s in records)
-                        print(records[-1]['mode'],setting,records[-1]['source'],[s['fps'] for s in records],flush=True)
+                        assert records[-1]['choice']=={'':'environment','front':'user','rear':'choice-1','second':'choice-2'}[device]
+                        print(records[-1]['mode'],records[-1]['choice'],setting,records[-1]['source'],[s['fps'] for s in records],flush=True)
                         a.click('#run' if minimal else '#camera')
                         assert a.evaluate("tracks.every(t=>t.readyState==='ended')")
             browser.close()

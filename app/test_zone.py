@@ -32,6 +32,19 @@ def test():
         coins=detect(base,profile=ref,zone=zone)['coins']
         assert sorted(c['value'] or 0 for c in coins)==[0,10],coins
         assert any(c['shape']=='Край кадра' for c in coins)
+    # Sloping left edge. At y=240 the twenty is inside the bounding box
+    # but entirely outside the trapezoid. At y=500 the edge cuts the five.
+    quad=dict(v=2,points=[[52,0],[100,0],[100,100],[14,100]])
+    result=phone(frame,'count',plate['sizes'],quad)
+    assert sorted(c['value'] or 0 for c in result['coins'])==[0,10],result
+    assert any(c['shape']=='У границы поля' for c in result['coins'])
+    ten=next(c for c in result['coins'] if c['value']==10)
+    assert np.linalg.norm(xy-[ten['x'],ten['y']])<4
+    for pts in [[[0,0],[100,100],[0,100],[100,0]],[[0,0],[3,0],[3,3],[0,3]],
+                [[0,0],[20,20],[100,0],[100,100]],[[0,0],[100,0],[100,100],[0,101]]]:
+        try:detect(base,profile=ref,zone=dict(v=2,points=pts))
+        except ValueError:pass
+        else:raise AssertionError(pts)
     print('Area checks OK: A4 and four sensor edges, outside excluded, clipped flagged, inside 10')
 
 

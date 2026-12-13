@@ -144,9 +144,11 @@ def separate(c, minimum, templates, mask=None, log=None):
     return pieces
 
 
-def segment(frame,minimum,profile,trace=None):
+def segment(frame,minimum,profile,trace=None,roi=None):
     for side,mask in masks(frame,trace):
         output=[]
+        if roi is not None:
+            mask=cv.bitwise_and(mask,roi)
         for c in cv.findContours(mask,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE)[0]:
             log=None
             if trace is not None:
@@ -172,10 +174,19 @@ def segment(frame,minimum,profile,trace=None):
             ambiguous=detail.get('reject') in ('too many peaks','overlap','insufficient independent boundaries')
             output.extend(pieces or [(c,'compound' if ambiguous else '',None)])
         yield side,output
-def measure(frame, inverse=None, minimum=24,profile=None,trace=None):
+def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None):
     h, w = frame.shape[:2]
     result = []
-    for side, contours in segment(frame,minimum,profile,trace):
+    roi=None
+    if polygon is not None:
+        roi=cv.fillConvexPoly(np.zeros((h,w),np.uint8),polygon,255)
+        frame=frame.copy()
+        # Outside colours must not set the exposure or chroma of the field.
+        sample=frame[::5,::5][roi[::5,::5]>0]
+        if not sample.size:
+            raise ValueError('Поле слишком мало.')
+        frame[roi==0]=np.median(sample,axis=0)
+    for side, contours in segment(frame,minimum,profile,trace,roi):
         for contour,partial,inscribed in contours:
             def skip(reason):
                 if trace is not None:trace['filtered'].append([side,cv.boundingRect(contour),reason])
@@ -218,6 +229,10 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None):
                 reason = 'У границы поля'
             if partial and reason in ('','Форма или наложение'):
                 reason='Не видна граница. Раздвиньте монеты.'
+            if polygon is not None and any(
+                    cv.pointPolygonTest(polygon,(int(px),int(py)),True)<=max(2,.04*size)
+                    for px,py in hull[:,0]):
+                reason='У границы поля'
             poly = cv.approxPolyDP(contour, max(1, size*.012), True).astype('float32')
             center = np.float32([[box]])
             if inverse is not None:
@@ -420,6 +435,23 @@ def local_twenty(coins, profile):
         del c['uncertain']
 
 
+def field_polygon(zone,w,h):
+    p=zone.get('points')
+    if (zone.get('v')!=2 or not isinstance(p,list) or len(p)!=4 or
+            any(not isinstance(pt,list) or len(pt)!=2 or
+                any(type(x) not in (int,float) or not 0<=x<=100 for x in pt) for pt in p)):
+        raise ValueError('Укажите четыре угла поля.')
+    a=np.array(p,dtype=float)
+    u=np.roll(a,-1,axis=0)-a
+    v=np.roll(u,-1,axis=0)
+    turns=u[:,0]*v[:,1]-u[:,1]*v[:,0]
+    poly=np.rint(a*[w,h]/100).astype(np.int32)
+    if (not (np.all(turns>=10) or np.all(turns<=-10)) or
+            abs(turns[0]+turns[2])<200 or not cv.isContourConvex(poly)):
+        raise ValueError('Слишком маленькое поле или неверный порядок углов.')
+    return poly
+
+
 def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=None, trace=None):
     h,w = frame.shape[:2]
     field, inv, marks = plane(frame) if markers else (frame, None, None)
@@ -431,7 +463,14 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
         raise ValueError('Камера сдвинулась. Верните её на место или повторите настройку.')
     # Insets on a marked sheet belong to the rectified plane. Detect the four
     # anchors on the full photo, then restrict segmentation to the selected pixels.
-    if zone and (not markers or mode != 'calibrate'):
+    polygon=None
+    if isinstance(zone,dict):
+        polygon=field_polygon(zone,field.shape[1],field.shape[0])
+        # As for legacy margins, calibration on a marked plate uses all
+        # four anchors and the full calibration rows.
+        if markers and mode=='calibrate':
+            polygon=None
+    elif zone and (not markers or mode != 'calibrate'):
         if (len(zone)!=4 or not all(type(z) in (int,float) and 0<=z<=90 for z in zone)
                 or zone[0]+zone[2]>90 or zone[1]+zone[3]>90):
             raise ValueError('Оставьте хотя бы 10 % ширины и высоты поля.')
@@ -445,9 +484,12 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     minimum = profile['sizes'][0]*.47 if profile else min(field.shape[:2])*.036
     if trace is not None:
         trace.update(marks=marks,inverse=inv.tolist() if inv is not None else None)
-    coins = measure(field, inv, max(16, minimum),profile,trace)
+    coins = measure(field, inv, max(16, minimum),profile,trace,polygon)
     if mode=='empty':
         zone_g=field[::7,::7,1]
+        if polygon is not None:
+            roi=cv.fillConvexPoly(np.zeros(field.shape[:2],np.uint8),polygon,255)
+            zone_g=zone_g[roi[::7,::7]>0]
         lo,hi=np.percentile(zone_g,[10,90])
         reason='Уберите предметы и проверьте границы зоны.' if coins else (
             'Низкая яркость. Добавьте свет для тёмных сторон.' if lo<60 else (

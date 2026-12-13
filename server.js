@@ -127,7 +127,7 @@ export function shiftGate(call,secure=true){
         preferences:createHash('sha256').update(info.event).digest('hex')
       }};
     }
-    const devices=[...pairing.sessions.values()].map(s=>({label:s.label,allowed:permitted(s)}));
+    const devices=[...pairing.sessions.values()].map(s=>({label:s.label,name:s.name,allowed:permitted(s)}));
     return {title:active?.desk.title||'',open:!!active,shift:active?.desk.event,
       code:pairing.code,secure:true,devices}
   }
@@ -150,12 +150,24 @@ export function shiftGate(call,secure=true){
   return {close,owner,bind,permitted,submit,current:()=>active?.desk||null}
 }
 
+function validArea(zone){
+  if(Array.isArray(zone))return zone.length===4&&zone.every(n=>Number.isFinite(n)&&n>=0&&n<=90)&&
+    zone[0]+zone[2]<=90&&zone[1]+zone[3]<=90;
+  const p=zone?.points;
+  if(zone?.v!==2||!Array.isArray(p)||p.length!==4||p.some(a=>!Array.isArray(a)||
+      a.length!==2||a.some(n=>!Number.isFinite(n)||n<0||n>100)))return false;
+  const turns=p.map(([x,y],i)=>{
+    const [u,v]=p[(i+1)%4],[s,t]=p[(i+2)%4];
+    return (u-x)*(t-y)-(v-y)*(s-x)
+  });
+  return (turns.every(n=>n>=10)||turns.every(n=>n<=-10))&&Math.abs(turns[0]+turns[2])>=200
+}
 function operatorOptions(header){
   const {mode,profile,zone,markers,layout}=JSON.parse(header);
   if(layout!==undefined&&(mode!=='calibrate'||!['single','double'].includes(layout)))throw RangeError();
   if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean'||
-     !Array.isArray(zone)||zone.length!==4||zone.some(n=>!Number.isFinite(n)||n<0||n>90)||
-     zone[0]+zone[2]>90||zone[1]+zone[3]>90||(!profile&&mode==='scan'))throw RangeError();
+     !validArea(zone)||(!profile&&mode==='scan'))throw RangeError();
+  if(zone.v===2&&Object.keys(zone).length!==2)throw RangeError();
   if(!profile)return {mode,markers,zone,layout,profile:null};
   const {resolution,sizes,back,marks,learned}=profile;
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
@@ -175,9 +187,22 @@ function operatorPage(res,path,session){
   if(!operatorFiles.has(path))return reject(res,404);
   return reply(res,200,...operatorFiles.get(path))
 }
+function phoneName(value){
+  if(typeof value!=='string'||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))return '';
+  const clean=value.normalize('NFC').trim().replace(/ +/g,' ');
+  return clean.length<=32?clean:''
+}
 async function operatorAction(req,res,call,shift,s){
   if(req.headers['x-newcoins']!=='operator')return reject(res);
-  if(req.url==='/desk')return reply(res,200,{device:s.label,desk:shift.permitted(s)?shift.current():null});
+  if(req.url==='/name'){
+    if(req.headers['content-type']!==json)return reject(res);
+    const data=JSON.parse(await read(req,512));
+    const name=phoneName(data?.name);
+    if(!name||Object.keys(data).length!==1)return reject(res,400,'Введите имя от 1 до 32 символов.');
+    s.name=name;
+    return reply(res,200,{name})
+  }
+  if(req.url==='/desk')return reply(res,200,{device:s.label,name:s.name,desk:shift.permitted(s)?shift.current():null});
   if(req.url==='/sale'&&req.headers['content-type']===json){
     const entry=JSON.parse(await read(req,4096));
     if(!shift.permitted(s))return reject(res,422,'Телефон не подтверждён для этой смены.');
@@ -240,11 +265,16 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       if(!permitted(clock(),peer,!correct)||sessions.size>=8)
         return reject(res,429,'Лимит входов. Проверьте код на ноутбуке и подождите до 10 минут.');
       if(!correct)return reject(res,401,'Проверьте код в настройках кассы на ноутбуке.');
+      let name='';
+      if(tls&&req.headers['x-phone-name']!==undefined){
+        try{name=phoneName(decodeURIComponent(req.headers['x-phone-name']))}catch{}
+        if(!name)return reject(res,400,'Введите имя от 1 до 32 символов.')
+      }
       let label;
       do{label=randomBytes(4).toString('hex').toUpperCase()}while([...sessions.values()].some(d=>d.label===label));
       const token=randomBytes(32).toString('hex');
       if(s)sessions.delete(id);
-      sessions.set(token,{token,label,peer,last:clock(),until:clock()+(tls?28800000:3600000),profile:null,working:false});
+      sessions.set(token,{token,label,name,peer,last:clock(),until:clock()+(tls?28800000:3600000),profile:null,working:false});
       if(tls)res.setHeader('Set-Cookie',cookie+token+flags);
       return reply(res,200,tls?{ok:true}:{id:token});
     }
@@ -255,7 +285,7 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       return reply(res,200,{ok:true})
     }
     if(tls){
-      if(!['/scan','/sale','/desk'].includes(req.url))return reject(res);
+      if(!['/scan','/sale','/desk','/name'].includes(req.url))return reject(res);
       if(s.working||busy>=4||now-(s[req.url]||0)<250)return reject(res,429,'Подождите секунду.');
       s.working=true;s[req.url]=s.last=now;busy++;
       try{return await operatorAction(req,res,call,shift,s)}
@@ -284,9 +314,16 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       if(req.url==='/count')Object.assign(opts,s.profile);
       if(req.url==='/count'){
         const raw=req.headers['x-zone']??'0,0,0,0';
-        if(!/^\d{1,2}(,\d{1,2}){3}$/.test(raw)||raw.split(',').some(n=>Number(n)>40))
-          return reject(res,400,'Проверьте отступы поля.');
-        opts.zone=raw.split(',').map(Number);
+        if(raw.startsWith('{')){
+          let area;
+          try{area=JSON.parse(raw)}catch{}
+          if(!validArea(area)||area.v!==2)return reject(res,400,'Проверьте четыре угла.');
+          opts.zone={v:2,points:area.points}
+        }else{
+          if(!/^\d{1,2}(,\d{1,2}){3}$/.test(raw)||raw.split(',').some(n=>Number(n)>40))
+            return reject(res,400,'Проверьте отступы поля.');
+          opts.zone=raw.split(',').map(Number)
+        }
       }
       const out=await call('/phone',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
       if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');

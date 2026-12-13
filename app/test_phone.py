@@ -113,6 +113,20 @@ def mobile(browser,code,width,height):
     a.click('#scan')
     expect(a.locator('#sum')).to_have_text('10 НК')
     expect(a.locator('#msg')).to_contain_text('от края')
+    a.click('#chooseArea')
+    a.locator('#stage').scroll_into_view_if_needed()
+    for uv in ((.52,.02),(.98,.02),(.98,.98),(.14,.98)):
+        xy=a.evaluate("""([u,v])=>{
+            const [x,y]=projectSheet(corners,u,v);
+            const p=new DOMPoint(x,y).matrixTransform(el('field').getScreenCTM());
+            return [p.x,p.y]
+        }""",list(uv))
+        a.touchscreen.tap(*xy)
+    assert a.is_enabled('#saveArea'),(a.evaluate('points'),messages)
+    a.click('#saveArea')
+    a.click('#scan')
+    expect(a.locator('#sum')).to_have_text('10 НК')
+    expect(a.locator('#msg')).to_contain_text('от края')
     a.click('#whole')
     a.click('#scan')
     expect(a.locator('#sum')).to_have_text('35 НК')

@@ -8,6 +8,8 @@
 <main><form id="join">
   <h1>Вход кассира</h1>
   <p>Введите четыре цифры из меню «Настройка» на ноутбуке. Код общий до перезапуска кассы.</p>
+  <label for="phoneName">Имя телефона</label>
+  <input id="phoneName" type="text" required maxlength="32" placeholder="Например, Телефон 1" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px;margin-bottom:12px;font:inherit">
   <label for="pin">Код подключения</label>
   <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off">
   <button class="hot">Подключиться</button>

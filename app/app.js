@@ -11,9 +11,11 @@ const blank=()=>[0,0,0,0,0], sum=a=>a.reduce((s,n,i)=>s+n*values[i],0);
 let counts=blank(), original=blank(), stream, frame, blob, result, profile, source='', mode='idle', busy=false;
 let edits=[], selected=read('device',''), marked=read('markers',false), needCheck=false, live=false;
 let preset=operator?read('cameraPreset',read('reduced',false)?'720':'1080'):'1080';
-let diagnostics=false,meter,geometry=null;
+let diagnostics=false,meter,geometry=null,requestCamera,shotRequest;
+let onDemand=operator&&read('onDemand',false);
+let cameraChoice=selected==='front'?'user':selected?'explicit':'environment';
 const liveCameraTracks=new Set();
-const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='auto'?':auto':'')+
+const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='auto'?':auto':preset==='native'?':native':'')+
   (geometry?.cropped?':center:'+geometry.raw.join('x'):''):'');
 const layout=$('#layout');
 function guide(){
@@ -75,7 +77,7 @@ const controls=['Слева','Сверху','Справа','Снизу'].map((na
     input.min=0;input.max=90;input.step=0.1;
     input.setAttribute('aria-label',name+', %'+(input.type==='range'?' (ползунок)':''));
     input.oninput=()=>{
-      editing.start=null;anchor.setAttribute('visibility','hidden');
+      clearCorners();
       const values=controls.map((p,j)=>j===i?input.valueAsNumber:p[1].valueAsNumber);
       if(input.validity.valid&&Number.isFinite(values[i]))(input===pair[0]?pair[1]:pair[0]).value=values[i];
       preview(values,false)
@@ -105,38 +107,49 @@ function beginField(){
   setEditor(true);resetField()
 }
 function endField(){
-  editing=null;anchor.setAttribute('visibility','hidden');setEditor(false);
+  editing=null;anchor.replaceChildren();setEditor(false);
   stage.tabIndex=-1;stage.focus({preventScroll:true})
 }
 function preview(values,sync=true){
   const [l,t,r,b]=values;
   const valid=values.every(v=>v>=0&&v<=90&&Number.isInteger(v*10))&&l+r<=90&&t+b<=90;
-  saveField.disabled=!valid||!!editing.start;
+  saveField.disabled=!valid;
   if(!valid){
     hint.textContent='Шаг отступов 0,1 %. Оставьте хотя бы 10 % ширины и высоты.';
     return
   }
   editing.draft=values;
   if(sync)controls.forEach((pair,i)=>pair.forEach(input=>input.value=values[i]));
-  hint.textContent=editing.start?'Укажите противоположный угол.':
+  hint.textContent=
     'Поле '+Number((100-l-r).toFixed(1))+' × '+Number((100-t-b).toFixed(1))+' % · Проверьте рамку.';
   outline(values)
 }
+function clearCorners(){
+  editing.points=[];
+  anchor.replaceChildren();
+  $('#margins').hidden=false;$('#rectangle').hidden=true
+}
 function resetField(){
-  editing.start=null;anchor.setAttribute('visibility','hidden');preview(zone());
+  clearCorners();
+  const old=zone();
+  preview(old.v===2?[0,0,0,0]:old);
+  editing.draft=old;outline(old);
+  $('#margins').hidden=old.v===2;
+  $('#rectangle').hidden=old.v!==2;
   saveField.disabled=true;
-  hint.textContent='Щёлкните по первому углу поля или задайте отступы.'
+  hint.textContent='Укажите четыре угла по периметру, начиная с любого. Можно по часовой стрелке или против.'
 }
 choose.onclick=()=>editing?endField():beginField();
 $('#cancelField').onclick=endField;
 $('#repeatField').onclick=resetField;
-$('#fullField').onclick=()=>{editing.start=null;anchor.setAttribute('visibility','hidden');preview([0,0,0,0])};
+$('#fullField').onclick=()=>{clearCorners();preview([0,0,0,0])};
+$('#rectangle').onclick=()=>{clearCorners();preview([0,0,0,0]);hint.textContent='Задайте отступы прямоугольника. Текущее поле изменится только после сохранения.'};
 saveField.onclick=()=>{
   if(!editing||saveField.disabled||editing.key!==zoneKey())return;
   const values=editing.draft;
   if(!write(editing.key,values))return;
   endField();
-  notice('Поле сохранено. Отступы слева, сверху, справа и снизу — '+values.join(' / ')+' %.')
+  notice(values.v===2?'Поле по четырём точкам сохранено.':'Поле сохранено. Отступы слева, сверху, справа и снизу — '+values.join(' / ')+' %.')
 };
 function fieldPoint(event){
   // The bitmap is already oriented by the browser. Exclude object-fit:contain bars.
@@ -153,26 +166,25 @@ function pointField(event){
   if(!editing)return;
   const click=event.type==='click';
   if(click)event.stopPropagation();
-  if(!click&&!editing.start)return;
+  const {points,width,height}=editing;
+  if(points.length===4||(!click&&(!points.length||event.pointerType==='touch')))return;
   const point=fieldPoint(event);
   if(!point){
     if(click)hint.textContent=hasMarks()?'Выберите точку внутри синих меток.':'Выберите точку внутри изображения.';
     return
   }
-  const [x,y,px,py,scale]=point;
-  if(!editing.start){
-    editing.start=[x,y];
-    anchor.setAttribute('cx',px);anchor.setAttribute('cy',py);anchor.setAttribute('r',5/scale);
-    anchor.setAttribute('visibility','visible');
-    saveField.disabled=true;hint.textContent='Укажите противоположный угол.';
-    return
-  }
-  const [a,b]=editing.start;
-  const values=[Math.min(x,a),Math.min(y,b),1000-Math.max(x,a),1000-Math.max(y,b)].map(v=>v/10);
-  if(click&&Math.abs(x-a)>=100&&Math.abs(y-b)>=100){
-    editing.start=null;anchor.setAttribute('visibility','hidden')
-  }
-  preview(values)
+  const [x,y,,,scale]=point,corner=[x/10,y/10];
+  if(click)points.push(corner);
+  const shown=click?points:[...points,corner];
+  const path=fieldPath(shown,hasMarks()?profile.marks:null,width,height);
+  const valid=validQuad(shown);
+  drawCorners(anchor,path,points.length,scale,valid);
+  $('#margins').hidden=true;$('#rectangle').hidden=false;
+  saveField.disabled=points.length!==4||!valid;
+  editing.draft=valid?{v:2,points:shown}:null;
+  outline(editing.draft||[0,0,0,0]);
+  hint.textContent=points.length<4?'Точка '+(points.length+1)+' из 4. Продолжайте по периметру.':
+    valid?'Проверьте четыре угла и сохраните поле.':'Поле слишком мало или стороны пересекаются. Нажмите «Повторить» и обойдите углы по порядку.'
 }
 stage.addEventListener('click',pointField,true);
 stage.addEventListener('pointermove',pointField);
@@ -189,7 +201,7 @@ function render(){
   outline();
 
   const a=$('#actions');a.replaceChildren();
-  $('#camera').textContent=stream?'Выключить':'Включить камеру';
+  $('#camera').textContent=onDemand?(isCam()?'Обновить кадр':'Снять для наведения'):stream?'Выключить':'Включить камеру';
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
   $('#rowMode').hidden=!source||mode!=='idle'||!!editing||source==='demo';
   layout.disabled=busy||sending;
@@ -208,7 +220,7 @@ function render(){
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
   totals();updateDesk();
-  choose.title=fieldError()||'Задать границы подсчёта двумя щелчками';
+  choose.title=fieldError()||'Укажите четыре угла по периметру';
   choose.disabled=!!fieldError();
   if(editing||operator&&['setup','review'].includes(mode))$('#camera').disabled=$('#photo').disabled=true;
   if(operator&&['setup','review'].includes(mode))$('#settings').disabled=true;
@@ -219,7 +231,7 @@ function ready(){
   result=null;counts=blank();edits=[];needCheck=false;mode='idle';$('#timer').textContent='';
   if(suspended){resumeIfNeeded();return}
   live=!!stream;video.hidden=!live;canvas.hidden=live||!frame;$('#empty').hidden=live||!!frame;
-  if(!live&&frame)draw();
+  if(!live&&frame){draw();if(onDemand&&isCam())state('Стоп-кадр · при подсчёте снимем новый')}
   if(live){
     state('Камера включена');
     if(video.paused)video.play().catch(()=>{if(live)notice('Включите камеру заново.',true)})
@@ -233,7 +245,7 @@ function ready(){
 let suspended=false, cameraEpoch=0;
 function videoSize(){return centerFrame(video,operator).slice(4)}
 function describeCamera(){
-  if(!operator||!live||!stream)return;
+  if(!operator||!live||!stream||stream.getVideoTracks()[0]?.muted)return;
   const [w,h]=videoSize();
   state('Камера · '+w+' × '+h);
   if(!profile&&geometry?.incompatible)
@@ -249,19 +261,27 @@ function readCameraProfile(){
   if(operator&&!profile&&geometry.cropped&&read('profile:'+source+(preset==='720'?':720':'')))geometry.incompatible=true
 }
 function updateMeter(){
-  meter?.stop();$('#metrics').hidden=!diagnostics;
+  meter?.stop();meter=null;$('#metrics').hidden=!diagnostics;
   if(!diagnostics)return;
-  meter=cameraMeter(video,'checkout',preset,$('#metrics output'),()=>[...liveCameraTracks].filter(t=>t.readyState==='live').length);
+  meter=cameraMeter(video,onDemand?'snapshot':'checkout',preset,$('#metrics output'),()=>[...liveCameraTracks].filter(t=>t.readyState==='live').length);
+  if(stream)meter.bind(stream.getVideoTracks()[0],cameraChoice);
   $('#downloadStats').onclick=()=>meter.download()
 }
-function releaseCamera(){
-  cameraEpoch++;
-  stream?.getTracks().forEach(t=>{t.onended=null;t.stop()});
+function releaseCamera(keep=false){
+  cameraEpoch++;requestCamera?.abort();requestCamera=null;
+  meter?.bind(null);
+  stream?.getTracks().forEach(t=>{t.onended=t.onmute=t.onunmute=null;t.stop()});
   stream=null;video.pause();video.srcObject=null;live=false;
-  liveCameraTracks.clear();geometry=null
+  liveCameraTracks.clear();if(!keep)geometry=null
 }
 function pauseInBackground(){
-  if(!operator||!stream)return;
+  if(!operator)return;
+  if(onDemand){
+    shotRequest?.abort();
+    if(requestCamera)releaseCamera(true);
+    return
+  }
+  if(!stream){if(requestCamera)releaseCamera();return}
   if(editing)endField();
   suspended=true;
   releaseCamera();
@@ -289,36 +309,73 @@ function deadline(promise,ms,message){
     timer=setTimeout(()=>reject(Error(message)),ms)
   })]).finally(()=>clearTimeout(timer))
 }
+function cameraError(e){
+  if(e.name==='NotAllowedError')return 'Разрешите доступ к камере в браузере.';
+  if(selected&&selected!=='front'&&['OverconstrainedError','NotFoundError'].includes(e.name)){
+    selected='';cameraChoice='environment';write('device','');
+    return 'Выбранная камера недоступна. Повторите запуск с автоматическим выбором задней камеры.'
+  }
+  return e instanceof TypeError||e instanceof DOMException?'Камера недоступна. Выберите другой источник в настройках.':e.message
+}
+async function acquireCamera(fresh){
+  const started=performance.now();
+  const epoch=cameraEpoch;
+  requestCamera=new AbortController();
+  const {signal}=requestCamera;
+  const constraints=operator?mobileVideo(preset,selected):{width:{ideal:1920},height:{ideal:1080}};
+  if(selected&&!operator)constraints.deviceId={exact:selected};
+  const s=await deadline(openVideo(constraints,signal),15000,'Нет ответа камеры.');
+  if(signal.aborted||epoch!==cameraEpoch||operator&&document.hidden){
+    s.getTracks().forEach(t=>t.stop());throw Error('Съёмка отменена.')
+  }
+  stream=s;
+  const t=s.getVideoTracks()[0];
+  liveCameraTracks.add(t);video.srcObject=s;
+  if(fresh){video.hidden=false;canvas.hidden=true;$('#empty').hidden=true}
+  meter?.bind(t,cameraChoice,started);
+  await deadline(video.play(),6500,'Нет изображения.');
+  if(fresh)await freshVideoFrame(video,t,signal);
+  if(signal.aborted||epoch!==cameraEpoch||t.readyState!=='live'||operator&&document.hidden)
+    throw Error('Съёмка отменена.');
+  const settings=t.getSettings();
+  const next='cam:'+(operator?(settings.deviceId||settings.facingMode||selected||'default'):settings.deviceId);
+  if(fresh&&source&&(next!==source||geometry?.raw.join()!==[video.videoWidth,video.videoHeight].join()))
+    throw Error('Изменились камера или ориентация. Нажмите «Обновить кадр» и проверьте поле.');
+  if(!source){source=next;readCameraProfile()}
+  if(fresh){
+    captureFrame();
+    return
+  }
+  t.onmute=()=>{if(epoch===cameraEpoch&&live)state('Камера временно на паузе')};
+  t.onunmute=()=>{if(epoch===cameraEpoch&&live){state('Камера включена');describeCamera()}};
+  t.onended=()=>{
+    if(epoch!==cameraEpoch)return;
+    if(result){releaseCamera();suspended=true;state('Камера отключена');render();return}
+    stop();ready();notice('Камера отключилась. Подключите её снова.',true)
+  }
+}
+async function still(){
+  const start=performance.now();
+  state('Получаем новый кадр…');
+  try{
+    await acquireCamera(true);
+    meter?.snapshot(Math.round(performance.now()-start),null);
+  }finally{
+    releaseCamera(true);
+    video.hidden=true;canvas.hidden=!frame;$('#empty').hidden=!!frame;
+    if(frame)draw();
+    state(frame?'Стоп-кадр · при подсчёте снимем новый':'Камера выключена')
+  }
+}
 async function openCamera(){
-  if(busy)return;
+  if(busy||sending||editing)return;
   if(stream){stop();ready();return}
   stop();busy=true;ready();state('Подключение…');
-  const epoch=cameraEpoch;
   try{
-    const constraints=operator?mobileVideo(preset,selected):{width:{ideal:1920},height:{ideal:1080}};
-    if(selected)constraints.deviceId={exact:selected};
-    const opening=navigator.mediaDevices.getUserMedia({video:constraints,audio:false}).then(s=>{
-      if(epoch!==cameraEpoch||operator&&document.hidden){
-        s.getTracks().forEach(t=>t.stop());throw Error('Камера на паузе.')
-      }
-      return s
-    });
-    stream=await deadline(opening,20000,'Нет ответа камеры.');
-    const t=stream.getVideoTracks()[0];
-    source='cam:'+(operator?(t.getSettings().deviceId||t.getSettings().facingMode||'default'):t.getSettings().deviceId);
-    liveCameraTracks.add(t);video.srcObject=stream;
-    await deadline(video.play(),8000,'Нет изображения.');
-    if(epoch!==cameraEpoch)return;
-    readCameraProfile();
-    t.onended=()=>{
-      if(epoch!==cameraEpoch)return;
-      if(result){releaseCamera();suspended=true;state('Камера отключена');render();return}
-      stop();ready();notice('Камера отключилась. Подключите её снова.',true)
-    };
+    if(onDemand)await still();else await acquireCamera(false);
     ready()
   }catch(e){
-    if(epoch!==cameraEpoch)return;
-    stop();ready();notice(e.name==='NotAllowedError'?'Разрешите доступ к камере в браузере.':'Камера недоступна. Закройте другие приложения или выберите другую камеру в настройках.',true)
+    stop();ready();notice(cameraError(e),true)
   }finally{busy=false;render();resumeIfNeeded()}
 }
 function captureFrame(){
@@ -374,11 +431,19 @@ let nextUploadAt=0;
 async function scan(setup,empty=false){
   if(busy||!source||sending||editing)return;
   if(!setup&&!empty&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
-  if(isCam()&&!stream){notice('Подключите камеру заново.',true);return}
+  if(isCam()&&!stream&&!onDemand){notice('Подключите камеру заново.',true);return}
   const controller=new AbortController();
   const start=performance.now();busy=true;render();
+  const snapshot=onDemand&&isCam();
+  let frameMs,sample;
   try{
-    if(stream){
+    if(snapshot){
+      shotRequest=controller;
+      await still();
+      frameMs=Math.round(performance.now()-start);
+      sample=meter?.samples.at(-1)
+    }else if(stream){
+      if(stream.getVideoTracks()[0].muted)throw Error('Нет свежего видео. Подождите или смените источник.');
       if(video.readyState<2||!video.videoWidth)throw Error('Дождитесь кадра с камеры.');
       if(operator&&geometry.raw.join()!==[video.videoWidth,video.videoHeight].join()){
         readCameraProfile();throw Error('Кадр изменился. Проверьте поле и повторите снимок.')
@@ -395,6 +460,7 @@ async function scan(setup,empty=false){
       // Capture immediately, but respect the 250 ms interval on the operator socket.
       const wait=nextUploadAt-performance.now();
       if(operator&&wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+      if(snapshot&&(document.hidden||controller.signal.aborted))throw Error('Съёмка отменена.');
       const response=await fetch(operator?'/scan':'/detect',{signal:controller.signal,method:'POST',headers:{'X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},body:data});
       if(operator)nextUploadAt=performance.now()+260;
       const info=await response.json();
@@ -423,10 +489,11 @@ async function scan(setup,empty=false){
         (result.note||(reverse?'Оборот без отдельной калибровки. Сверьте тёмные монеты.':!sum(counts)?'Нет распознанных монет.':issues.length?'':'Сверьте метки. Исправьте количество кнопками − и +.')),needCheck)
     }
     result.latency=Math.round(performance.now()-start);
-    $('#timer').textContent=result.latency+' мс'
+    if(snapshot){result.frameMs=frameMs;if(sample?.frameMs)sample.resultMs=result.latency}
+    $('#timer').textContent=(snapshot?'Кадр '+frameMs+' мс · всего ':'')+result.latency+' мс'
   }catch(e){
-    notice(e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
-  }finally{controller.abort();busy=false;render();resumeIfNeeded()}
+    notice(snapshot?cameraError(e):e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
+  }finally{shotRequest=null;controller.abort();busy=false;render();resumeIfNeeded()}
 }
 async function saveProfile(){
   if(!result?.profile||result.calibrationError||busy)return;
@@ -498,12 +565,12 @@ $('#settings').onclick=async()=>{
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
   if(operator&&mode==='idle'){
     const row=document.createElement('label');
-    row.innerHTML='Видео · цель 30 кадров/с<select id="preset"><option value="auto">Авто</option><option value="720">720p</option><option value="1080">1080p</option></select>';
+    row.innerHTML='Параметры видео<select id="preset"><option value="native">Без ограничений</option><option value="auto">Авто</option><option value="720">720p</option><option value="1080">1080p</option></select>';
     devices.parentElement.after(row);
     $('#preset').value=preset;
     const diag=document.createElement('div');
-    diag.innerHTML='<label><input type="checkbox" id="diagnostics"> Замеры камеры без снимков</label><p>Чтобы сравнить, выключите камеру и откройте <a href="/bench.html">стенд без кассы</a>. Скачайте замеры до перехода.</p>';
-    row.after(diag);$('#diagnostics').checked=diagnostics;
+    diag.innerHTML='<label><input type="checkbox" id="onDemand"> Кадр по нажатию</label><p>Снимите стоп-кадр для наведения. Для каждого подсчёта камера включится заново и сразу выключится.</p><label><input type="checkbox" id="diagnostics"> Замеры камеры без снимков</label><p>Чтобы сравнить, выключите камеру и откройте <a href="/bench.html">стенд без кассы</a>. Скачайте замеры до перехода.</p>';
+    row.after(diag);$('#onDemand').checked=onDemand;$('#diagnostics').checked=diagnostics;
     diag.querySelector('a').onclick=e=>{if(stream){e.preventDefault();alert('Сначала выключите камеру в кассе.')}}
   }
   if(!fieldError()){
@@ -511,16 +578,19 @@ $('#settings').onclick=async()=>{
   }else{
     const help=document.createElement('p');help.textContent=fieldError();body.append(help)
   }
-  if(live)action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
+  if(live||onDemand&&isCam())action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
     const next=$('#preset')?.value??preset;
-    const changed=selected!==devices.value||marked!==marks.checked||next!==preset;
+    const fresh=$('#onDemand')?.checked??onDemand;
+    const changed=selected!==devices.value||marked!==marks.checked||next!==preset||fresh!==onDemand;
+    if(fresh!==onDemand){if(!write('onDemand',fresh))return;onDemand=fresh}
+    cameraChoice=cameraAlias(devices);
     if(next!==preset){if(!write('cameraPreset',next))return;preset=next}
     if($('#diagnostics')&&diagnostics!==$('#diagnostics').checked){
       diagnostics=$('#diagnostics').checked;updateMeter()
     }else if(diagnostics&&changed)updateMeter()
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
-    modal.close();if(changed&&stream){stop();openCamera()}
+    modal.close();if(changed&&isCam()){stop();openCamera()}else render()
   },true,body);
   ownerControls(body);
   if(!operator&&!busy&&mode==='idle')action('Завершить работу',async()=>{
@@ -534,6 +604,13 @@ $('#settings').onclick=async()=>{
   },false,body);
   if(source)action('Новый ряд',()=>{modal.close();profile=null;ready()},false,body);
   if(!operator)action('Учебный пример',()=>{modal.close();example(8)},false,body);
+  if(operator){
+    const apply=body.querySelector('button.primary');
+    if(apply)apply.disabled=true;
+    await listCameras(devices,selected);
+    if(apply)apply.disabled=false;
+    return
+  }
   try{
     const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId);
     cams.forEach((d,i)=>devices.add(new Option(d.label||'Камера '+(i+1),d.deviceId)));

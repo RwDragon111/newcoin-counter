@@ -2,11 +2,19 @@
 const operator=location.protocol==='https:';
 const operatorHeaders={'X-Newcoins':'operator'};
 const devicePrivacy='Кадры обрабатываются на ноутбуке по Wi-Fi';
-let deviceLabel='';
-async function operatorDesk(){
+let deviceLabel='',deviceName='';
+let pendingDesk,nextDeskAt=0;
+function operatorDesk(){
+ // Opening the menu immediately after rejoining can coincide with restoreDesk.
+ if(!pendingDesk)pendingDesk=loadOperatorDesk().finally(()=>{pendingDesk=null;nextDeskAt=performance.now()+260});
+ return pendingDesk
+}
+async function loadOperatorDesk(){
+ const wait=nextDeskAt-performance.now();
+ if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
  const res=await fetch('/desk',{method:'POST',headers:operatorHeaders});
  if(!res.ok)throw Error();
- const data=await res.json();deviceLabel=data.device;return data.desk
+ const data=await res.json();deviceLabel=data.device;deviceName=data.name||'';return data.desk
 }
 async function operatorMenu(){
  const body=dialog('Режим кассира','');
@@ -28,8 +36,31 @@ async function operatorMenu(){
    action('Google Таблица',()=>chooseDesk(current),true,body)
  }catch{info.textContent='Обновите страницу и проверьте подключение к кассе.'}
 }
+function editPhoneName(body){
+ const label=document.createElement('label'),input=document.createElement('input');
+ label.textContent='Имя телефона';input.id='phoneName';input.maxLength=32;
+ input.value=deviceName||localStorage.getItem('newcoins-phone-name')||'';
+ const status=document.createElement('small');
+ status.textContent=deviceLabel?'Номер сеанса · '+deviceLabel:'';
+ label.append(input,status);body.append(label);
+ const save=action('Сохранить имя',async()=>{
+   const name=input.value.trim();
+   if(!name){status.textContent='Введите имя телефона.';return}
+   save.disabled=true;
+   try{
+     const res=await fetch('/name',{method:'POST',headers:{...operatorHeaders,'Content-Type':'application/json'},
+       body:JSON.stringify({name})});
+     const data=await res.json();
+     if(!res.ok){status.textContent=data.error||'Повторите позже.';return}
+     deviceName=input.value=data.name;
+     status.textContent='Имя сохранено. На ноутбуке нажмите «Обновить телефоны».';
+     try{localStorage.setItem('newcoins-phone-name',data.name)}catch{}
+   }catch{status.textContent='Не удалось сохранить имя. Проверьте соединение.'}
+   finally{save.disabled=false}
+ },false,body)
+}
 async function ownerControls(body){
- if(operator)return;
+ if(operator){editPhoneName(body);return}
  try{
    const flags=await (await fetch('/ping')).json();
    if(!flags.operators||!body.isConnected||!modal.open||!$('#markers'))return;
@@ -51,10 +82,14 @@ async function ownerControls(body){
           'Смена закрыта. Для доступа телефонов выберите Google Таблицу и лист.';
        if(data.open)action('Закрыть смену для телефонов',()=>update('close'),false,group);
        else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group);
-       if(data.open){
+       if(data.open||data.devices.length){
          action('Обновить телефоны',()=>update('status'),false,group);
-         for(const {label,allowed} of data.devices){
-           action((allowed?'Отозвать ':'Подтвердить ')+label,
+         for(const {label,name,allowed} of data.devices){
+           const title=name?name+' · '+label:label;
+           if(!data.open){
+             const p=document.createElement('p');p.textContent=title;group.append(p);continue
+           }
+           action((allowed?'Отозвать ':'Подтвердить ')+title,
              ()=>update(allowed?'revoke':'allow',label,data.shift),false,group)
          }
        }

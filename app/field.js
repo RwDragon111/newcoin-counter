@@ -22,18 +22,49 @@ function projectSheet(marks,u,v){
   return [(x0+(x1-x0+g*x1)*u+(x3-x0+h*x3)*v)/denom,
           (y0+(y1-y0+g*y1)*u+(y3-y0+h*y3)*v)/denom];
 }
+function validQuad(p){
+  if(!Array.isArray(p)||p.length!==4||p.some(a=>!Array.isArray(a)||a.length!==2||
+     a.some(n=>!Number.isFinite(n)||n<0||n>100)))return false;
+  const turns=p.map(([x,y],i)=>{
+    const [u,v]=p[(i+1)%4],[s,t]=p[(i+2)%4];
+    return (u-x)*(t-y)-(v-y)*(s-x)
+  });
+  return (turns.every(n=>n>=10)||turns.every(n=>n<=-10))&&Math.abs(turns[0]+turns[2])>=200
+}
+function fieldPath(points,marks,w,h){
+  const [width,height]=marks?[1300,850]:[w,h];
+  const round=n=>n%1===.5&&Math.floor(n)%2===0?Math.floor(n):Math.round(n);
+  return points.map(([x,y])=>{
+    x=round(x*width/100);y=round(y*height/100);
+    return marks?projectSheet(marks,x/width,y/height):[x,y]
+  })
+}
+function drawCorners(anchor,path,count,scale,valid){
+  anchor.replaceChildren();
+  function add(tag,attrs){
+    const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [key,value] of Object.entries(attrs))n.setAttribute(key,value);
+    anchor.append(n)
+  }
+  const color=path.length===4&&!valid?'#ff8c50':'#8edfff';
+  add(path.length===4?'polygon':'polyline',{points:path.map(p=>p.join(',')).join(' '),
+    'stroke-width':2/scale,stroke:color,fill:'none'});
+  for(const [cx,cy] of path.slice(0,count))
+    add('circle',{cx,cy,r:6/scale,'stroke-width':2/scale,fill:color,stroke:'#191e28'});
+}
 function showField(svg,w,h,marks,zone,warning=false){
   if(!w||!h){svg.style.display='none';return}
   svg.style.display='block';
   svg.setAttribute('viewBox','0 0 '+w+' '+h);
   const [width,height]=marks?[1300,850]:[w,h];
-  const [l,t,r,b]=(zone||[0,0,0,0]).map((p,i)=>{
+  const polygon=zone?.v===2&&validQuad(zone.points);
+  const [l,t,r,b]=(!polygon&&zone||[0,0,0,0]).map((p,i)=>{
     const n=p*(i%2?height:width)/100;
     // Match Python round() at exact half pixels.
     return n%1===.5&&Math.floor(n)%2===0?Math.floor(n):Math.round(n)
   });
   const rect=[[l,t],[width-r,t],[width-r,height-b],[l,height-b]];
-  const path=marks?rect.map(([x,y])=>projectSheet(marks,x/width,y/height)):rect;
+  const path=polygon?fieldPath(zone.points,marks,w,h):marks?rect.map(([x,y])=>projectSheet(marks,x/width,y/height)):rect;
   const edge='M'+path.map(x=>x.join(' ')).join('L')+'Z';
   svg.firstElementChild.setAttribute('d','M0 0H'+w+'V'+h+'H0Z '+edge);
   svg.lastElementChild.setAttribute('d',edge);

@@ -52,12 +52,19 @@ def test():
         panel = page.locator('#zoneEditor').bounding_box()
         assert panel['x']>=area['x']+area['width']
         page.mouse.click(area['x']+60,area['y']+5)
-        assert page.evaluate('!editing.start')
+        assert page.evaluate('!editing.points.length')
         point(page,.9,.9)
         point(page,.899,.898)
+        point(page,.899,.896)
+        point(page,.898,.896)
         assert page.is_disabled('#saveField')
+        page.click('#repeatField')
+        for uv in ((.1,.1),(.9,.9),(.9,.1),(.1,.9)):point(page,*uv)
+        assert page.is_disabled('#saveField')
+        page.click('#repeatField')
+        point(page,.9,.9)
         point(page,.3,.1,True)
-        assert page.evaluate('editing.draft[0]>29 && zone()[0]===0 && !!editing.start')
+        assert page.evaluate('zone()[0]===0 && editing.points.length===1 && anchor.children.length===2')
         page.keyboard.press('Escape')
         assert page.evaluate('!editing && zone()[0]===0')
         page.click('#settings')
@@ -66,12 +73,11 @@ def test():
         page.locator('#margins input[type=range]').first.fill('54')
         assert page.locator('#margins input[type=number]').first.input_value()=='54'
         page.click('#repeatField')
-        point(page,.9,.9)
-        point(page,.3,.1)
-        assert page.evaluate('zone()[0]===0 && !editing.start')
+        for uv in ((.9,.9),(.12,.9),(.48,.1),(.9,.1)):point(page,*uv)
+        assert page.evaluate('zone()[0]===0 && editing.points.length===4')
         page.click('#saveField')
         saved = page.evaluate('zone()')
-        assert np.allclose(saved,[30,10,10,10],atol=.4),saved
+        assert np.allclose(saved['points'],[[90,90],[12,90],[48,10],[90,10]],atol=.4),saved
         context.close()
         context,page = launch()
         photo(scene())
@@ -93,12 +99,14 @@ def test():
         assert page.evaluate("""editor.getBoundingClientRect().top>=stage.getBoundingClientRect().bottom
                  && document.documentElement.scrollWidth<=innerWidth""")
         point(page,.05,.85)
+        point(page,.05,.15)
         point(page,.35,.15)
-        assert np.allclose(page.evaluate('editing.draft'),[5,15,65,15],atol=1),page.evaluate('editing.draft')
+        point(page,.35,.85)
+        assert np.allclose(page.evaluate('editing.draft.points'),[[5,85],[5,15],[35,15],[35,85]],atol=1),page.evaluate('editing.draft')
         page.click('#cancelField')
         assert page.evaluate('zone()')==saved
         context.close()
-        print('Chrome OK: letterbox, reverse corners, cancel, slider, restart, EXIF, crop 10 + edge warning')
+        print('Chrome OK: letterbox, polygon, crossing, tiny, hover, cancel, slider, restart, EXIF, crop 10 + edge warning')
 
 
 if __name__=='__main__':

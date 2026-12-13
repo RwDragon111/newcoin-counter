@@ -20,11 +20,13 @@
   <p id="guide"></p>
   <div id="stage">
     <div id="empty"><div id="samples"><b>1</b><b>2</b><b>5</b><b>10</b><b>20</b></div>Все четыре точки в кадре</div>
-    <canvas id="image" hidden></canvas><svg id="field" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><path fill="#0b142b" fill-opacity=".34" fill-rule="evenodd"/><path fill="none" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>
+    <canvas id="image" hidden></canvas><svg id="field" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><path fill="#0b142b" fill-opacity=".34" fill-rule="evenodd"/><g id="corners"></g><path fill="none" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>
   </div>
   <details id="zonePanel" hidden>
     <summary>Зона подсчёта <span id="areaSize"></span></summary>
     <p>Отступы внутрь от синих точек. В сумму входят только целые монеты внутри рамки.</p>
+    <button id="chooseArea">Выбрать поле</button>
+    <button id="saveArea" hidden>Сохранить</button><button id="cancelArea" hidden>Отмена</button>
     <div id="margins"></div>
     <button id="whole">Всё поле</button>
   </details>
