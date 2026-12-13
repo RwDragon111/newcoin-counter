@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0app" || exit /b 1
 set "PY=%LocalAppData%\Programs\Python\Python312\python.exe"
 if exist "%PY%" (
-  "%PY%" -c "import cv2, numpy, google.auth, requests, pathlib, importlib.util; assert not pathlib.Path('oauth.local.json').exists() or importlib.util.find_spec('keyring')" >nul 2>&1
+  "%PY%" -c "import cv2, numpy, google.auth, requests, os, pathlib, importlib.util; assert not (pathlib.Path('oauth.local.json').exists() or os.getenv('NEWCOINS_OAUTH_FILE')) or importlib.util.find_spec('keyring')" >nul 2>&1
   if not errorlevel 1 goto installed
 )
 if not exist "runtime\win\uv.exe" (

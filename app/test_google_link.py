@@ -1,6 +1,8 @@
 """Local login, selection and three receipts. Uses an in-memory fake, never Google."""
 import base64
 import hashlib
+import json
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -10,6 +12,7 @@ from urllib.parse import parse_qs,urlsplit,urlencode
 from urllib.request import urlopen
 from urllib.error import HTTPError
 from playwright.sync_api import sync_playwright
+import google_link
 from google_link import Connection,SCOPE
 from demo import images
 sys.argv.append('--verify')
@@ -218,4 +221,43 @@ def test():
         server.shutdown()
         print('Mock OAuth, PKCE, state/replay, redirect, Picker, unique houses, restore, D/F/J, filters, restart, CSV, duplicate, switching, revoke OK')
 
-if __name__=='__main__':test()
+
+def test_setup():
+    class RecordedVault(Vault):
+        def __init__(self,client,suffix=''):
+            self.client,self.suffix=client,suffix
+            self.service='Newcoins-'+suffix+hashlib.sha256(client.encode()).hexdigest()[:16]
+    orig_vault=google_link.Vault
+    orig_env={k:os.environ.get(k) for k in ('NEWCOINS_OAUTH_FILE','NEWCOINS_ISOLATED','NEWCOINS_DATA_DIR','NEWCOINS_DISABLE_GOOGLE')}
+    try:
+        google_link.Vault=RecordedVault
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            oauth_path=root/'oauth.json'
+            oauth_path.write_text(json.dumps({'installed':{'client_id':'demo-test.apps.googleusercontent.com','client_secret':'demo-secret'}}),'utf-8')
+            data_dir=root/'data'
+            assert google_link.setup(counter.URL,counter.ledger,verify=True,oauth_file=oauth_path).provider is None
+            os.environ['NEWCOINS_OAUTH_FILE']=str(oauth_path)
+            os.environ['NEWCOINS_ISOLATED']='1'
+            os.environ['NEWCOINS_DATA_DIR']=str(data_dir)
+            os.environ.pop('NEWCOINS_DISABLE_GOOGLE',None)
+            iso=google_link.setup(counter.URL,counter.ledger,verify=False)
+            assert iso.provider.client=='demo-test.apps.googleusercontent.com'
+            assert iso.vault.suffix=='test-' and iso.vault.service.startswith('Newcoins-test-')
+            assert iso.path==data_dir/'pending.sqlite3'
+            os.environ.pop('NEWCOINS_ISOLATED',None)
+            std=google_link.setup(counter.URL,counter.ledger,verify=False)
+            assert std.vault.suffix=='' and std.vault.service.startswith('Newcoins-') and not std.vault.service.startswith('Newcoins-test-')
+            os.environ['NEWCOINS_DISABLE_GOOGLE']='1'
+            off=google_link.setup(counter.URL,counter.ledger,verify=False)
+            assert off.provider is None and off.path==data_dir/'pending.sqlite3'
+        print('Isolated Google setup, Vault suffix, DB path and disable flag OK')
+    finally:
+        google_link.Vault=orig_vault
+        for k,v in orig_env.items():
+            if v is None:os.environ.pop(k,None)
+            else:os.environ[k]=v
+
+if __name__=='__main__':
+    test_setup()
+    test()

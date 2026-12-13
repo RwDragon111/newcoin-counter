@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ TOKEN='https://oauth2.googleapis.com/token'
 
 class Vault:
     """Use an OS vault explicitly. No plaintext keyring fallback."""
-    def __init__(self,client):
+    def __init__(self,client,suffix=''):
         if sys.platform=='win32':
             from keyring.backends.Windows import WinVaultKeyring
             self.backend=WinVaultKeyring()
@@ -30,7 +31,7 @@ class Vault:
             self.backend=Keyring()
         else:
             raise RuntimeError('No supported OS vault')
-        self.service='Newcoins-'+hashlib.sha256(client.encode()).hexdigest()[:16]
+        self.service='Newcoins-'+suffix+hashlib.sha256(client.encode()).hexdigest()[:16]
 
     def read(self):
         value=self.backend.get_password(self.service,'picker')
@@ -265,12 +266,21 @@ class Connection:
         return self.active or (Ledger({}) if self.connection else self.legacy)
 
 
-def setup(origin,legacy,verify=False):
-    file=Path(__file__).with_name('oauth.local.json')
-    if file.exists() and not verify:
+def setup(origin,legacy,verify=False,path=None,vault_suffix=None,oauth_file=None):
+    if path is None and not verify and os.getenv('NEWCOINS_DATA_DIR'):
+        path=Path(os.environ['NEWCOINS_DATA_DIR'])/'pending.sqlite3'
+    if vault_suffix is None:
+        vault_suffix='test-' if os.getenv('NEWCOINS_ISOLATED')=='1' else ''
+    if oauth_file:
+        file=Path(oauth_file)
+    elif os.getenv('NEWCOINS_OAUTH_FILE'):
+        file=Path(os.environ['NEWCOINS_OAUTH_FILE'])
+    else:
+        file=Path(__file__).with_name('oauth.local.json')
+    if file.exists() and not verify and os.getenv('NEWCOINS_DISABLE_GOOGLE')!='1':
         try:
             provider=Google(json.loads(file.read_text('utf-8-sig'))['installed'])
-            return Connection(origin,legacy,provider,Vault(provider.client))
+            return Connection(origin,legacy,provider,Vault(provider.client,suffix=vault_suffix),path=path)
         except Exception:
             print('Проверьте настройку клиента Google и системное хранилище.')
-    return Connection(origin,legacy)
+    return Connection(origin,legacy,path=path)

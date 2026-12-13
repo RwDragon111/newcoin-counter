@@ -440,10 +440,10 @@ function draw(){
   }
   result.coins.forEach(c=>{
     const color=c.value&&!c.localCheck?'#95e3fc':'#ff9953';polygon(c.points,color);
-    const r=16*scale;ctx.beginPath();ctx.arc(c.x,c.y,r,0,Math.PI*2);
-    ctx.fillStyle='#171e29';ctx.fill();ctx.strokeStyle=color;ctx.stroke();
-    ctx.font='bold '+17*scale+'px Segoe UI';ctx.fillStyle=color;ctx.textAlign='center';
-    ctx.textBaseline='middle';ctx.fillText(c.value||'?',c.x,c.y)
+    const label=String(c.value||'?');
+    ctx.font='bold '+17*scale+'px Segoe UI';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.lineJoin='round';ctx.lineWidth=4*scale;ctx.strokeStyle='#142238e0';ctx.strokeText(label,c.x,c.y);
+    ctx.fillStyle=color;ctx.fillText(label,c.x,c.y)
   })
 }
 let nextUploadAt=0;

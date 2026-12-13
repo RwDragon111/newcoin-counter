@@ -187,10 +187,10 @@ function draw(coins){
     c.points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.closePath();
     ctx.lineWidth=k*4;ctx.strokeStyle='#141c2b';ctx.stroke();
     ctx.lineWidth=k*2;ctx.strokeStyle=color;ctx.stroke();
-    ctx.beginPath();ctx.arc(c.x,c.y,15*k,0,Math.PI*2);
-    ctx.fillStyle='#141c2b';ctx.fill();ctx.stroke();
+    const label=String(c.value||'?');
     ctx.font='bold '+16*k+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillStyle=color;ctx.fillText(c.value||'?',c.x,c.y);
+    ctx.lineJoin='round';ctx.lineWidth=k*4;ctx.strokeStyle='#141c2be0';ctx.strokeText(label,c.x,c.y);
+    ctx.fillStyle=color;ctx.fillText(label,c.x,c.y);
   }
 }
 el('layout').onchange=()=>{if(draft)clear();update();say('')};

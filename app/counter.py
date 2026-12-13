@@ -40,8 +40,6 @@ HOST = f'127.0.0.1:{PORT}'
 URL = 'http://'+HOST
 from google_link import setup
 connection=setup(URL,ledger,VERIFY)
-if ISOLATED and not VERIFY:
-    connection=setup(URL,ledger,True)
 ASSETS = {'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css','text/css'),
           '/app.js':('app.js','text/javascript'),'/plate':('plate.html','text/html; charset=utf-8')}
 
