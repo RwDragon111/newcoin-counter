@@ -177,12 +177,16 @@ function operatorOptions(header){
      !validArea(zone)||(!profile&&mode==='scan'))throw RangeError();
   if(zone.v===2&&Object.keys(zone).length!==2)throw RangeError();
   if(!profile)return {mode,markers,zone,layout,profile:null};
-  const {resolution,sizes,back,marks,learned}=profile;
+  const {resolution,sizes,back,marks,learned,glyphs}=profile;
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
+  const validGlyphs=g=>g===undefined||g===null||(typeof g==='object'&&!Array.isArray(g)&&
+    Object.keys(g).length<=5&&Object.entries(g).every(([k,v])=>['1','2','5','10','20'].includes(k)&&
+      typeof v==='string'&&v.length>=16&&v.length<=2048&&/^[A-Za-z0-9+/]+={0,2}$/.test(v)));
   if(!vector(resolution,2,100,8192)||!vector(sizes,5,1,4096)||!vector(back,5,1,4096)||
-     (markers?(!Array.isArray(marks)||marks.length!==4||!marks.every(m=>vector(m,2,0,8192))):marks!==null))
+     (markers?(!Array.isArray(marks)||marks.length!==4||!marks.every(m=>vector(m,2,0,8192))):marks!==null)||
+     !validGlyphs(glyphs))
     throw RangeError();
-  return {mode,markers,zone,layout,profile:{resolution,sizes,back,marks,learned:!!learned}}
+  return {mode,markers,zone,layout,profile:{resolution,sizes,back,marks,learned:!!learned,...(glyphs?{glyphs}:{})}}
 }
 
 const operatorFiles=new Map(['index.html','style.css','account.js','app.js','camera.js','bench.html','field.js','favicon.svg','plate.html','join.html','join.js','phone.css'].map(name=>[
@@ -335,8 +339,8 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       }
       const out=await call('/phone',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
       if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
-      const {coins,marks,sizes,back,note,calibrationError}=JSON.parse(out.bytes);
-      if(req.url==='/row'&&sizes)s.pending={id:randomBytes(12).toString('hex'),profile:{sizes,back}};
+      const {coins,marks,sizes,back,glyphs,note,calibrationError}=JSON.parse(out.bytes);
+      if(req.url==='/row'&&sizes)s.pending={id:randomBytes(12).toString('hex'),profile:{sizes,back,...(glyphs?{glyphs}:{})}};
       return reply(res,200,{coins,marks,note,calibrationError,draft:req.url==='/row'?s.pending?.id:undefined});
     }finally{s.working=false;busy--}
   },tls);

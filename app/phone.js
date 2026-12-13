@@ -182,12 +182,13 @@ for(const [btn,id] of [['take','camera'],['pick','file']]){
 function draw(coins){
   const k=Math.max(1,canvas.width/480);
   for(const c of coins){
-    const color=c.value?'#89e4ff':'#ff9651';
+    const mismatch=c.digitCheck==='mismatch';
+    const color=c.value&&!mismatch?'#89e4ff':'#ff9651';
     ctx.beginPath();
     c.points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.closePath();
     ctx.lineWidth=k*4;ctx.strokeStyle='#141c2b';ctx.stroke();
     ctx.lineWidth=k*2;ctx.strokeStyle=color;ctx.stroke();
-    const label=String(c.value||'?');
+    const label=c.value?(mismatch?c.value+'≠'+c.digitHint:String(c.value)):(c.digitHint?c.digitHint+'?':'?');
     ctx.font='bold '+16*k+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.lineJoin='round';ctx.lineWidth=k*4;ctx.strokeStyle='#141c2be0';ctx.strokeText(label,c.x,c.y);
     ctx.fillStyle=color;ctx.fillText(label,c.x,c.y);

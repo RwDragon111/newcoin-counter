@@ -1,12 +1,279 @@
 """Single-frame coin detector. Geometry is measured on a rectified image."""
+import base64
+from collections import OrderedDict
+from math import sqrt, pi
+import threading
+import zlib
+
 import cv2 as cv
 import numpy as np
-from math import sqrt, pi
 
 VALUES = [1, 2, 5, 10, 20]
 FLATS = np.array([20, 25, 30, 40, 50], float)
 AREA = 2 * (sqrt(2) - 1)   # area of a regular octagon / across-flats distance squared
 cv.setNumThreads(3)
+
+_GLYPH_SIZE = 36
+_GLYPH_PAD = 5
+_GLYPH_RAD = 0.405
+_GLYPH_CROP = 0.46
+_GLYPH_Y, _GLYPH_X = np.ogrid[:_GLYPH_SIZE, :_GLYPH_SIZE]
+_GLYPH_CENTER = (_GLYPH_SIZE - 1) / 2.0
+_GLYPH_DISK = ((_GLYPH_X - _GLYPH_CENTER) ** 2 + (_GLYPH_Y - _GLYPH_CENTER) ** 2) <= (
+    (_GLYPH_RAD / _GLYPH_CROP) * (_GLYPH_SIZE / 2.0)
+) ** 2
+_GLYPH_DISK_COUNT = int(_GLYPH_DISK.sum())
+_GLYPH_CLOSE = cv.getStructuringElement(cv.MORPH_ELLIPSE, (7, 7))
+_GLYPH_ERODE = cv.getStructuringElement(cv.MORPH_ELLIPSE, (3, 3))
+_GLYPH_DIL = np.ones((3, 3), np.float32)
+_GLYPH_ZERO_PAIRS = {1: 10, 2: 20}
+_GLYPH_SHIFTS = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
+_GLYPH_CACHE = OrderedDict()
+_GLYPH_LOCK = threading.Lock()
+
+
+def _extract_face(gray, cx, cy, d, contour):
+    """Extract a scale/contrast-normalized face engraving patch inside contour."""
+    r_crop = d * _GLYPH_CROP
+    full = _GLYPH_SIZE + 2 * _GLYPH_PAD
+    if r_crop <= 0:
+        return None
+    scale = full / (2.0 * r_crop)
+    warp = np.float32([[scale, 0, full / 2.0 - scale * cx],
+                       [0, scale, full / 2.0 - scale * cy]])
+    patch = cv.warpAffine(gray, warp, (full, full),
+                          flags=cv.INTER_AREA if scale < 1 else cv.INTER_LINEAR,
+                          borderMode=cv.BORDER_REPLICATE)
+    x0 = max(0, int(np.floor(cx - d * 0.6)))
+    y0 = max(0, int(np.floor(cy - d * 0.6)))
+    x1 = min(gray.shape[1], int(np.ceil(cx + d * 0.6)))
+    y1 = min(gray.shape[0], int(np.ceil(cy + d * 0.6)))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    sub_mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv.drawContours(sub_mask, [contour - np.int32([x0, y0])], 0, 255, -1)
+    warp_mask = np.float32([[scale, 0, full / 2.0 - scale * (cx - x0)],
+                            [0, scale, full / 2.0 - scale * (cy - y0)]])
+    mask = cv.warpAffine(sub_mask, warp_mask, (full, full), flags=cv.INTER_NEAREST)
+    mask = cv.erode(mask, _GLYPH_ERODE)
+    imask = (mask[_GLYPH_PAD:-_GLYPH_PAD, _GLYPH_PAD:-_GLYPH_PAD] > 128) & _GLYPH_DISK
+    if cv.countNonZero(imask.astype(np.uint8)) < 120:
+        return None
+    bg = cv.morphologyEx(patch, cv.MORPH_CLOSE, _GLYPH_CLOSE)
+    diff = np.maximum(0.0, bg.astype(np.float32) - patch.astype(np.float32))
+    raw_vals = diff[_GLYPH_PAD:-_GLYPH_PAD, _GLYPH_PAD:-_GLYPH_PAD][imask]
+    if float(np.percentile(raw_vals, 96) - np.percentile(raw_vals, 40)) < 10.0:
+        return None
+    rel = diff / (bg.astype(np.float32) + 28.0)
+    inner = rel[_GLYPH_PAD:-_GLYPH_PAD, _GLYPH_PAD:-_GLYPH_PAD]
+    vals = inner[imask]
+    p40, p82, p96 = np.percentile(vals, [40, 82, 96])
+    strength = float(p96 - p40)
+    if strength < 0.065:
+        return None
+    floor = float(p40 + max(0.02, strength * 0.14))
+    stroke_mid = float(max(0.04, (p82 - floor) * 0.85))
+    clean = np.tanh(np.maximum(0.0, inner - floor) / stroke_mid)
+    clean[~imask] = 0.0
+    clean = cv.GaussianBlur(clean, (3, 3), 0.72)
+    clean[~imask] = 0.0
+    fg = float(np.mean(clean[imask] > 0.25))
+    if fg < 0.035 or fg > 0.58:
+        return None
+    return clean
+
+
+def _encode_glyph(face):
+    q = np.clip(np.rint(face * 255.0), 0, 255).astype(np.uint8)
+    return base64.b64encode(zlib.compress(q[_GLYPH_DISK].tobytes(), 9)).decode('ascii')
+
+
+def _decode_glyph(token):
+    raw = zlib.decompress(base64.b64decode(token))
+    if len(raw) != _GLYPH_DISK_COUNT:
+        raise ValueError('Invalid glyph template length')
+    img = np.zeros((_GLYPH_SIZE, _GLYPH_SIZE), np.float32)
+    img[_GLYPH_DISK] = np.frombuffer(raw, dtype=np.uint8).astype(np.float32) / 255.0
+    return img
+
+
+def _shift_view(padded, dx, dy):
+    y = 2 - dy
+    x = 2 - dx
+    return padded[y:y + _GLYPH_SIZE, x:x + _GLYPH_SIZE]
+
+
+def _glyph_bank(glyphs):
+    if not isinstance(glyphs, dict):
+        return None
+    key = tuple(sorted((str(k), v) for k, v in glyphs.items() if isinstance(v, str)))
+    if len(key) < 2:
+        return None
+    with _GLYPH_LOCK:
+        cached = _GLYPH_CACHE.get(key)
+        if cached is not None:
+            _GLYPH_CACHE.move_to_end(key)
+            return cached
+    mats, slices = [], []
+    offset = 0
+    for k, token in key:
+        try:
+            v = int(k)
+            if v not in VALUES:
+                continue
+            tpl = _decode_glyph(token)
+        except Exception:
+            continue
+        vecs, meta = [], []
+        for ang in range(0, 360, 10):
+            M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), ang, 1.0)
+            rot = cv.warpAffine(tpl, M, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
+            padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
+            for dx, dy in _GLYPH_SHIFTS:
+                s = _shift_view(padded, dx, dy)
+                vec = s[_GLYPH_DISK].astype(np.float32)
+                vec = vec - vec.mean()
+                n = float(np.linalg.norm(vec))
+                if n > 1e-6:
+                    vecs.append(vec / n)
+                    meta.append((ang, dx, dy))
+        if vecs:
+            mats.append(np.asarray(vecs, np.float32))
+            slices.append((v, offset, offset + len(vecs), meta, tpl))
+            offset += len(vecs)
+    bank = (np.vstack(mats), slices, {s[0] for s in slices}) if len(slices) >= 2 else None
+    with _GLYPH_LOCK:
+        _GLYPH_CACHE[key] = bank
+        if len(_GLYPH_CACHE) > 4:
+            _GLYPH_CACHE.popitem(last=False)
+    return bank
+
+
+def _refine_glyph(tpl, qnorm, base_ang, bdx, bdy):
+    best = (-1.0, base_ang, bdx, bdy, None)
+    for da in (-4, 0, 4):
+        ang = (base_ang + da) % 360
+        M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), ang, 1.0)
+        rot = cv.warpAffine(tpl, M, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
+        padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
+        for dx in range(max(-2, bdx - 1), min(2, bdx + 1) + 1):
+            for dy in range(max(-2, bdy - 1), min(2, bdy + 1) + 1):
+                s = _shift_view(padded, dx, dy)
+                vec = s[_GLYPH_DISK].astype(np.float32)
+                vec = vec - vec.mean()
+                n = float(np.linalg.norm(vec))
+                if n > 1e-6:
+                    corr = float(np.dot(vec, qnorm) / n)
+                    if corr > best[0]:
+                        best = (corr, ang, dx, dy, s.copy())
+    # Refine modest radial contour scale variance (+-8%) around the locked orientation.
+    best_ang = best[1]
+    for sc in (0.92, 1.09):
+        M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), best_ang, sc)
+        rot = cv.warpAffine(tpl, M, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
+        padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
+        for dx in (best[2], 0) if best[2] else (0,):
+            for dy in (best[3], 0) if best[3] else (0,):
+                s = _shift_view(padded, dx, dy)
+                vec = s[_GLYPH_DISK].astype(np.float32)
+                vec = vec - vec.mean()
+                n = float(np.linalg.norm(vec))
+                if n > 1e-6:
+                    corr = float(np.dot(vec, qnorm) / n)
+                    if corr > best[0]:
+                        best = (corr, best_ang, dx, dy, s.copy())
+    return best
+
+
+def _iou_glyph(t_img, q_img):
+    t = t_img[_GLYPH_DISK]
+    q = q_img[_GLYPH_DISK]
+    inter = float(np.minimum(t, q).sum())
+    prec = inter / (float(q.sum()) + 1e-6)
+    rec = inter / (float(t.sum()) + 1e-6)
+    return 2 * prec * rec / (prec + rec + 1e-6)
+
+
+def _match_glyphs(coins, glyphs):
+    """Verify intact coin faces against calibration engraving templates."""
+    bank = _glyph_bank(glyphs)
+    if bank is None:
+        return
+    mat_all, slices, available = bank
+    qnorms, targets = [], []
+    for c in coins:
+        face = c.get('_face')
+        if face is None or c['shape']:
+            continue
+        qv = face[_GLYPH_DISK].astype(np.float32)
+        qv = qv - qv.mean()
+        qn = float(np.linalg.norm(qv))
+        if qn < 1e-6:
+            continue
+        qnorms.append(qv / qn)
+        targets.append((c, face))
+    if not targets:
+        return
+    Q = np.asarray(qnorms, np.float32)
+    C = mat_all @ Q.T
+    for col, (c, query) in enumerate(targets):
+        qnorm = Q[col]
+        scores_vec = C[:, col]
+        coarse = []
+        for v, s0, s1, meta, tpl in slices:
+            sub = scores_vec[s0:s1]
+            bi = int(np.argmax(sub))
+            coarse.append((float(sub[bi]), v, meta[bi], tpl))
+        coarse.sort(reverse=True)
+        need_refine = {x[1] for x in coarse[:3]}
+        pair0 = _GLYPH_ZERO_PAIRS.get(coarse[0][1])
+        if pair0 in available:
+            need_refine.add(pair0)
+        scores, aligned, corrs_best, f1s = {}, {}, {}, {}
+        for cc, v, (ang, dx, dy), tpl in coarse:
+            if v in need_refine:
+                cb, _, _, _, r_img = _refine_glyph(tpl, qnorm, ang, dx, dy)
+                f1 = _iou_glyph(r_img, query)
+                scores[v] = 0.72 * cb + 0.28 * f1
+                aligned[v] = r_img
+                corrs_best[v] = cb
+                f1s[v] = f1
+            else:
+                scores[v] = 0.72 * cc
+        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        v1, s1 = ranked[0]
+        v2, s2 = ranked[1]
+        gap = s1 - s2
+        corr1 = corrs_best.get(v1, s1 / 0.72)
+        f1_1 = f1s.get(v1, 0.0)
+        # Protect 1/10 and 2/20 when a 0 is partially obscured or faint.
+        zero_blocked = False
+        pair = _GLYPH_ZERO_PAIRS.get(v1)
+        if pair in aligned and scores.get(pair, 0.0) >= 0.52:
+            dil1 = cv.dilate(aligned[v1], _GLYPH_DIL)
+            unexplained = np.maximum(0.0, query - dil1)
+            extra = (aligned[pair] - dil1 > 0.22) & _GLYPH_DISK
+            if np.any(extra) and (
+                float(np.mean(unexplained[extra])) > 0.11
+                or float(np.percentile(unexplained[extra], 90)) > 0.35
+            ):
+                zero_blocked = True
+        val = c['value']
+        if val is None:
+            if len(available) >= 3 and not zero_blocked and s1 >= 0.72 and corr1 >= 0.76 and f1_1 >= 0.66 and gap >= 0.045:
+                c['digitHint'] = v1
+                c['digitCheck'] = 'hint'
+        elif v1 == val:
+            if not zero_blocked and s1 >= 0.70 and gap >= 0.035:
+                c['digitCheck'] = 'match'
+                c['digit'] = v1
+        elif val in available:
+            is_zero_pair = {v1, val} in ({1, 10}, {2, 20})
+            min_s = 0.82 if is_zero_pair else 0.76
+            min_gap = 0.09 if is_zero_pair else 0.06
+            if not zero_blocked and s1 >= min_s and corr1 >= 0.80 and f1_1 >= 0.72 and gap >= min_gap:
+                c['digitHint'] = v1
+                c['digitCheck'] = 'mismatch'
 
 
 def plane(frame):
@@ -194,8 +461,9 @@ def segment(frame,minimum,profile,trace=None,roi=None):
             ambiguous=detail.get('reject') in ('too many peaks','overlap','insufficient independent boundaries')
             output.extend(pieces or [(c,'compound' if ambiguous else '',None)])
         yield side,output
-def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None):
+def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None,need_faces=False):
     h, w = frame.shape[:2]
+    raw_field = frame
     result = []
     roi=None
     if polygon is not None:
@@ -258,12 +526,16 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
                 reason='У границы поля'
             poly = cv.approxPolyDP(contour, max(1, size*.012), True).astype('float32')
             center = np.float32([[box]])
+            fx, fy = float(box[0]), float(box[1])
             if inverse is not None:
                 center = cv.perspectiveTransform(center, inverse)
                 poly = cv.perspectiveTransform(poly, inverse)
-            result.append(dict(x=round(float(center[0,0,0])), y=round(float(center[0,0,1])),
+            item = dict(x=round(float(center[0,0,0])), y=round(float(center[0,0,1])),
                 d=round(size,2), side=side, shape=reason, value=None,
-                points=poly[:,0,:].round().astype(int).tolist()))
+                points=poly[:,0,:].round().astype(int).tolist())
+            if need_faces and not reason:
+                item['_geom'] = (fx, fy, size, contour)
+            result.append(item)
     # Both edges of a laser-etched rim may form full contours. Keep the
     # outer one, including its "cut off" state when it meets the frame.
     unique = []
@@ -273,6 +545,15 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
             if trace is not None:trace['filtered'].append([c['x'],c['y'],'duplicate'])
             continue
         unique.append(c)
+    if need_faces and any('_geom' in c for c in unique):
+        gray_field = cv.cvtColor(raw_field, cv.COLOR_BGR2GRAY)
+        for c in unique:
+            geom = c.pop('_geom', None)
+            if geom is not None:
+                c['_face'] = _extract_face(gray_field, *geom)
+    else:
+        for c in unique:
+            c.pop('_geom', None)
     return sorted(unique, key=lambda c: c['x'])
 
 
@@ -522,8 +803,11 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     minimum = profile['sizes'][0]*.47 if profile else min(field.shape[:2])*.036
     if trace is not None:
         trace.update(marks=marks,inverse=inv.tolist() if inv is not None else None)
-    coins = measure(field, inv, max(16, minimum),profile,trace,polygon)
+    need_faces = mode == 'calibrate' or bool(profile and profile.get('glyphs'))
+    coins = measure(field, inv, max(16, minimum), profile, trace, polygon, need_faces=need_faces)
     if mode=='empty':
+        for c in coins:
+            c.pop('_face', None)
         zone_g=field[::7,::7,1]
         if polygon is not None:
             roi=cv.fillConvexPoly(np.zeros(field.shape[:2],np.uint8),polygon,255)
@@ -535,12 +819,25 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
             'Зона свободна. Освещение ровное.'))
         return dict(note=reason, objects=len(coins), range=[round(lo),round(hi)])
     if mode=='calibrate':
+        orig_profile = profile
         try:
             profile=prepare_rows(coins,inv,marks,profile,layout,[w,h])
         except ValueError as exc:
+            for c in coins:
+                c.pop('_face', None)
             if not layout:
                 raise
             return dict(coins=coins,marks=marks,profile=None,calibrationError=str(exc))
+        glyphs = {}
+        # Preserve prior side-A templates when adding a separate side-B calibration row.
+        if orig_profile and orig_profile.get('glyphs') and profile.get('learned') and not any(c['side'] == 'A' for c in coins if not c['shape']):
+            glyphs = dict(orig_profile['glyphs'])
+        for c in sorted(coins, key=lambda z: (z['side'] != 'A', z['d'])):
+            face = c.pop('_face', None)
+            if face is not None and not c['shape'] and c['value'] in VALUES and str(c['value']) not in glyphs:
+                glyphs[str(c['value'])] = _encode_glyph(face)
+        if len(glyphs) >= 2:
+            profile['glyphs'] = glyphs
     elif profile:
         classify(coins, profile)
         # Never combine a severely truncated region with a confident neighbour.
@@ -551,9 +848,18 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
                         for c in (a,b):
                             c.update(shape='Сильное перекрытие. Раздвиньте монеты.',value=None)
             local_twenty(coins, profile)
+        if profile.get('glyphs'):
+            _match_glyphs(coins, profile['glyphs'])
+        for c in coins:
+            c.pop('_face', None)
+    else:
+        for c in coins:
+            c.pop('_face', None)
     level = float(np.median(field[::8, ::8, 1]))
     note = 'Очень тёмный фон. Проверьте обороты или подложите белый лист.' if level <= 75 else ''
     if any(c.get('localCheck') for c in coins):
         note = (note + ' Сверьте 20 с оранжевой меткой. Размер уточнён по соседним монетам.').strip()
+    if any(c.get('digitCheck') == 'mismatch' for c in coins):
+        note = (note + ' Сверьте монеты с оранжевой меткой: размер и цифра на монете расходятся.').strip()
     if trace is not None:trace['coins']=coins
     return dict(coins=coins, profile=profile, marks=marks, note=note, level=level)

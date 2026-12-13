@@ -439,8 +439,9 @@ function draw(){
     ctx.lineWidth=2*scale;ctx.strokeStyle=color;ctx.stroke()
   }
   result.coins.forEach(c=>{
-    const color=c.value&&!c.localCheck?'#95e3fc':'#ff9953';polygon(c.points,color);
-    const label=String(c.value||'?');
+    const mismatch=c.digitCheck==='mismatch';
+    const color=c.value&&!c.localCheck&&!mismatch?'#95e3fc':'#ff9953';polygon(c.points,color);
+    const label=c.value?(mismatch?c.value+'≠'+c.digitHint:String(c.value)):(c.digitHint?c.digitHint+'?':'?');
     ctx.font='bold '+17*scale+'px Segoe UI';ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.lineJoin='round';ctx.lineWidth=4*scale;ctx.strokeStyle='#142238e0';ctx.strokeText(label,c.x,c.y);
     ctx.fillStyle=color;ctx.fillText(label,c.x,c.y)
@@ -506,7 +507,7 @@ async function scan(setup,empty=false){
       const reverse=!profile.learned&&result.coins.some(c=>c.side==='B');
 
       needCheck=!!(source==='photo'||issues.length||result.note||reverse||!sum(counts));
-      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(edge?'Сдвиньте монеты от края внутрь рамки':issues[0].shape||issues[0].uncertain||'')+'. ':'')+
+      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(edge?'Сдвиньте монеты от края внутрь рамки':issues[0].digitHint?'По гравировке похоже на '+issues[0].digitHint+' НК':issues[0].shape||issues[0].uncertain||'')+'. ':'')+
         (result.note||(reverse?'Оборот без отдельной калибровки. Сверьте тёмные монеты.':!sum(counts)?'Нет распознанных монет.':issues.length?'':'Сверьте метки. Исправьте количество кнопками − и +.')),needCheck)
     }
     result.latency=Math.round(performance.now()-start);
@@ -540,19 +541,21 @@ canvas.onclick=e=>{
   const body=dialog('Исправить метку','');
   const detail=document.createElement('p');
   let reason=coin.shape||coin.uncertain||'Укажите номинал';
-  if(coin.localCheck)reason='Сверьте 20. Отклонение от местного размера '+coin.localError20+'%.';
+  if(coin.digitCheck==='mismatch')reason='Размер похож на '+coin.value+', а гравировка — на '+coin.digitHint+' НК. Сверьте монету.';
+  else if(coin.digitCheck==='hint'&&!coin.value)reason=(coin.uncertain||'Размер не определён')+'. По гравировке похоже на '+coin.digitHint+' НК — проверьте и подтвердите.';
+  else if(coin.localCheck)reason='Сверьте 20. Отклонение от местного размера '+coin.localError20+'%.';
   else if(!coin.shape&&coin.reject)reason=coin.reject==='size'
     ?'Размер отличается от ближайшего образца на '+coin.error+'%.'
     :'Два близких номинала. Разница ошибок '+coin.gap+' п. п.';
-  if(coin.localCheck||!coin.value)reason+=' Размер по контуру '+Math.round(coin.d)+' пикс.';
+  if(coin.localCheck||coin.digitCheck==='mismatch'||!coin.value)reason+=' Размер по контуру '+Math.round(coin.d)+' пикс.';
   detail.textContent=reason;body.append(detail);
   for(const n of [...values,0])action(n||'Пропустить',()=>{
     const before=coin.value;
     if(before&&counts[values.indexOf(before)]>0)counts[values.indexOf(before)]--;
     if(n)counts[values.indexOf(n)]++;
-    coin.value=n;delete coin.localCheck;edits.push((before||'?')+' → '+n);modal.close();draw();totals();
+    coin.value=n;delete coin.localCheck;delete coin.digitCheck;delete coin.digitHint;edits.push((before||'?')+' → '+n);modal.close();draw();totals();
     notice('Проверьте итог и поправки перед записью.')
-  },false,body)
+  },n&&n===coin.digitHint,body)
 };
 function commit(){
   if(mode!=='review'||sending)return;
