@@ -33,6 +33,8 @@
     <input hidden id="camera" type="file" accept="image/*" capture="environment">
     <input hidden id="file" type="file" accept="image/*">
   </div>
+  <label id="mode">Калибровка <select id="layout"><option value="single">Один ряд</option><option value="double">Два ряда</option></select></label>
+  <button id="confirmRow" hidden>Сохранить калибровку</button>
   <button class="hot" id="scan" disabled>Сверить ряд</button>
   <div id="receipt" hidden>
     <div class="line"><div><span id="qty"></span><button id="sum" title="Скопировать сумму"></button></div><button id="copy">Копировать</button></div>

@@ -63,7 +63,7 @@ function service(fn,tls=null){
 
 export function desktop(call,close,shift=null){
   const host=local+':'+port;
-  const pages=new Set(['/','/app.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger']);
+  const pages=new Set(['/','/app.js','/camera.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger']);
   const limits=new Map([['/detect',12000000],['/ledger',8191],['/google',511]]);
   return service(async(req,res)=>{
     if(req.headers.host!==host)return reject(res);
@@ -151,20 +151,21 @@ export function shiftGate(call,secure=true){
 }
 
 function operatorOptions(header){
-  const {mode,profile,zone,markers}=JSON.parse(header);
+  const {mode,profile,zone,markers,layout}=JSON.parse(header);
+  if(layout!==undefined&&(mode!=='calibrate'||!['single','double'].includes(layout)))throw RangeError();
   if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean'||
      !Array.isArray(zone)||zone.length!==4||zone.some(n=>!Number.isFinite(n)||n<0||n>90)||
      zone[0]+zone[2]>90||zone[1]+zone[3]>90||(!profile&&mode==='scan'))throw RangeError();
-  if(!profile)return {mode,markers,zone,profile:null};
+  if(!profile)return {mode,markers,zone,layout,profile:null};
   const {resolution,sizes,back,marks,learned}=profile;
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
   if(!vector(resolution,2,100,8192)||!vector(sizes,5,1,4096)||!vector(back,5,1,4096)||
      (markers?(!Array.isArray(marks)||marks.length!==4||!marks.every(m=>vector(m,2,0,8192))):marks!==null))
     throw RangeError();
-  return {mode,markers,zone,profile:{resolution,sizes,back,marks,learned:!!learned}}
+  return {mode,markers,zone,layout,profile:{resolution,sizes,back,marks,learned:!!learned}}
 }
 
-const operatorFiles=new Map(['index.html','style.css','account.js','app.js','field.js','favicon.svg','plate.html','join.html','join.js','phone.css'].map(name=>[
+const operatorFiles=new Map(['index.html','style.css','account.js','app.js','camera.js','bench.html','field.js','favicon.svg','plate.html','join.html','join.js','phone.css'].map(name=>[
   '/'+name,[readFileSync(join(root,'app',name)),mime[name.slice(name.lastIndexOf('.'))]]
 ]));
 function operatorPage(res,path,session){
@@ -189,8 +190,8 @@ async function operatorAction(req,res,call,shift,s){
   if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
   const out=await call('/detect',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
   if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
-  const {coins,profile,marks,note,level,ms,objects,range}=JSON.parse(out.bytes);
-  return reply(res,200,{coins,profile,marks,note,level,ms,objects,range})
+  const {coins,profile,marks,note,level,ms,objects,range,calibrationError}=JSON.parse(out.bytes);
+  return reply(res,200,{coins,profile,marks,note,level,ms,objects,range,calibrationError})
 }
 // Small rolling window, shared across all clients and all attempts in this process.
 export function pinWindow(){
@@ -260,6 +261,12 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       try{return await operatorAction(req,res,call,shift,s)}
       finally{s.working=false;busy--}
     }
+    if(req.url==='/confirm-row'){
+      if(s.working||!s.pending||req.headers['x-draft']!==s.pending.id)
+        return reject(res,409,'Повторите съёмку ряда.');
+      s.profile=s.pending.profile;s.pending=null;
+      return reply(res,200,{ok:true})
+    }
     if(!['/field','/row','/count'].includes(req.url)||req.headers['content-type']!=='image/jpeg')return reject(res);
     if(s.working||busy>=2||now-(s[req.url]||0)<400)return reject(res,429,'Подождите секунду.');
     if(req.url==='/count'&&!s.profile)return reject(res,409,'Сначала снимите ряд.');
@@ -267,7 +274,14 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
     try{
       const body=await read(req,4000000);
       if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
-      const opts={mode:req.url.slice(1),sizes:req.url==='/count'?s.profile:null};
+      const opts={mode:req.url.slice(1)};
+      if(req.url==='/row'){
+        s.pending=null;
+        opts.layout=req.headers['x-layout']||'single';
+        if(!['single','double'].includes(opts.layout))return reject(res,400);
+        if(opts.layout==='single'&&s.profile)Object.assign(opts,s.profile)
+      }
+      if(req.url==='/count')Object.assign(opts,s.profile);
       if(req.url==='/count'){
         const raw=req.headers['x-zone']??'0,0,0,0';
         if(!/^\d{1,2}(,\d{1,2}){3}$/.test(raw)||raw.split(',').some(n=>Number(n)>40))
@@ -276,9 +290,9 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       }
       const out=await call('/phone',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
       if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
-      const {coins,marks,sizes,note}=JSON.parse(out.bytes);
-      if(req.url==='/row')s.profile=sizes;
-      return reply(res,200,{coins,marks,note});
+      const {coins,marks,sizes,back,note,calibrationError}=JSON.parse(out.bytes);
+      if(req.url==='/row'&&sizes)s.pending={id:randomBytes(12).toString('hex'),profile:{sizes,back}};
+      return reply(res,200,{coins,marks,note,calibrationError,draft:req.url==='/row'?s.pending?.id:undefined});
     }finally{s.working=false;busy--}
   },tls);
   server.on('close',()=>sessions.clear());

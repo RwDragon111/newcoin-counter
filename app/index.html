@@ -10,7 +10,7 @@
 <div id="empty"><svg viewBox="0 0 420 142" aria-hidden="true"><path d="M2 31V2H31M389 2H418V31M418 111V140H389M31 140H2V111" stroke="#abb2c0" stroke-width="2" fill="none"/><g id="art"></g></svg>
 <h1>Пять монет для старта</h1><p>Закрепите камеру над столом и выложите<br>ряд от 1 до 20 цифрами вверх.</p><button id="demo">Попробовать на фото</button></div>
 </div>
-<div class="foot"><span id="profile">Нет калибровки</span><span class="spacer"></span><span id="timer"></span><button id="turnCamera" hidden>Повернуть ↶</button><button id="chooseField" aria-controls="zoneEditor" aria-expanded="false">Выбрать поле</button></div>
+<div class="foot"><span id="profile">Нет калибровки</span><span class="spacer"></span><span id="timer"></span><button id="chooseField" aria-controls="zoneEditor" aria-expanded="false">Выбрать поле</button></div>
 </section>
 <aside id="zoneEditor" hidden aria-labelledby="zoneTitle">
   <h2 id="zoneTitle">Рабочее поле</h2>
@@ -41,10 +41,10 @@
   <select id="house" aria-label="Торговый дом"></select>
   <p id="checkoutStatus" role="status"></p>
 </section>
-<div id="ground"><p id="message" role="status">Включите камеру или выберите фото с рядом монет.</p>
+<div id="ground"><label id="rowMode" hidden>Калибровка <select id="layout"><option value="single">Один ряд</option><option value="double">Два ряда</option></select></label><div id="metrics" hidden><output></output> <button id="downloadStats">Скачать замеры</button></div><p id="message" role="status">Включите камеру или выберите фото с рядом монет.</p>
 <div id="actions"></div></div>
 </aside>
 </main>
 <footer><span id="privacy">На этом компьютере · Без отправки в сеть</span><span>Пробел — снимок　 Enter — подтвердить　 Esc — вернуться</span></footer>
 <dialog id="dialog"><div class="dialogTitle"><h2></h2><button id="close" aria-label="Закрыть">×</button></div><div id="body"></div></dialog>
-<script src="/field.js"></script><script src="/account.js"></script><script src="/app.js"></script></body></html>
+<script src="/field.js"></script><script src="/account.js"></script><script src="/camera.js"></script><script src="/app.js"></script></body></html>

@@ -10,8 +10,17 @@ function write(key,value){
 const blank=()=>[0,0,0,0,0], sum=a=>a.reduce((s,n,i)=>s+n*values[i],0);
 let counts=blank(), original=blank(), stream, frame, blob, result, profile, source='', mode='idle', busy=false;
 let edits=[], selected=read('device',''), marked=read('markers',false), needCheck=false, live=false;
-let reduced=operator&&read('reduced',false);
-const cameraSlot=()=>source+(rotated?':ccw':'')+(reduced&&isCam()?':720':'');
+let preset=operator?read('cameraPreset',read('reduced',false)?'720':'1080'):'1080';
+let diagnostics=false,meter,geometry=null;
+const liveCameraTracks=new Set();
+const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='auto'?':auto':'')+
+  (geometry?.cropped?':center:'+geometry.raw.join('x'):''):'');
+const layout=$('#layout');
+function guide(){
+  return layout.value==='double'?'Сверху светлые, снизу тёмные. В каждом ряду слева направо 1, 2, 5, 10, 20. Оставьте зазоры.':
+    'Положите светлые 1, 2, 5, 10, 20 слева направо с зазорами.'+(profile?' Для оборота переверните весь ряд и нажмите «Настроить».':'')
+}
+layout.onchange=()=>notice(guide());
 const key=()=> 'profile:'+cameraSlot();
 const isCam=()=>source.startsWith('cam:');
 const hasMarks=()=>isCam()&&marked;
@@ -169,6 +178,7 @@ stage.addEventListener('click',pointField,true);
 stage.addEventListener('pointermove',pointField);
 video.addEventListener('resize',()=>{
   if(!live)return;
+  if(operator&&stream&&!busy){readCameraProfile();render()}
   describeCamera();
   const [w,h]=videoSize();
   if(editing&&(w!==editing.width||h!==editing.height)){
@@ -181,9 +191,12 @@ function render(){
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=stream?'Выключить':'Включить камеру';
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
+  $('#rowMode').hidden=!source||mode!=='idle'||!!editing||source==='demo';
+  layout.disabled=busy||sending;
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
-    action('Повторить',ready);action('Сохранить ряд',saveProfile,true)
+    action('Повторить',ready);
+    if(result.profile)action(layout.value==='double'?'Сохранить оба ряда':'Сохранить ряд',saveProfile,true)
   }else if(mode==='review'){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
@@ -199,9 +212,7 @@ function render(){
   choose.disabled=!!fieldError();
   if(editing||operator&&['setup','review'].includes(mode))$('#camera').disabled=$('#photo').disabled=true;
   if(operator&&['setup','review'].includes(mode))$('#settings').disabled=true;
-  turn.disabled=busy||sending||!!editing;
-  if(!live)turn.hidden=true;
-  else describeCamera()
+  if(live)describeCamera()
 }
 function ready(){
   if(mode==='done'&&source==='photo'&&desk)stop();
@@ -214,49 +225,40 @@ function ready(){
     if(video.paused)video.play().catch(()=>{if(live)notice('Включите камеру заново.',true)})
   }
   notice(!source?'Включите камеру или выберите фото с рядом монет.':
-    !profile?'Разложите 1, 2, 5, 10 и 20 в один ряд с зазорами. Снимите ряд.':
+    !profile?guide():
     source==='demo'?'Учебный кадр. Записи сохраняются отдельно.':
     isCam()?'Выложите монеты в один слой с промежутками.':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
   render()
 }
-let rotated=false, suspended=false, cameraEpoch=0;
-const turn=$('#turnCamera');
-const rotationKey=()=> 'portraitTurn:'+source;
-function videoSize(){
-  return rotated?[video.videoHeight,video.videoWidth]:[video.videoWidth,video.videoHeight]
-}
-function layoutVideo(){
-  if(!operator)return;
-  video.classList.toggle('turned',rotated);
-  video.style.width=rotated?stage.clientHeight+'px':'';
-  video.style.height=rotated?stage.clientWidth+'px':''
-}
-if(operator)new ResizeObserver(layoutVideo).observe(stage);
+let suspended=false, cameraEpoch=0;
+function videoSize(){return centerFrame(video,operator).slice(4)}
 function describeCamera(){
   if(!operator||!live||!stream)return;
   const [w,h]=videoSize();
-  const changed=profile&&(profile.resolution[0]!==w||profile.resolution[1]!==h);
-  state((changed?'Кадр изменился · ':'Камера · ')+w+' × '+h);
-  turn.hidden=video.videoWidth>=video.videoHeight&&!rotated;
-  turn.textContent=rotated?'Вернуть поворот':'Повернуть ↶';
-  if(changed)notice('Изменился размер или поворот. Верните прежнее положение либо снимите новый ряд.',true)
+  state('Камера · '+w+' × '+h);
+  if(!profile&&geometry?.incompatible)
+    notice('Изменились кадр или ориентация. Верните прежнее положение или переснимите ряд. '+guide(),true)
 }
 function readCameraProfile(){
+  const raw=[video.videoWidth,video.videoHeight],size=videoSize();
+  geometry={raw,cropped:operator&&raw.join()!==size.join()};
   profile=read(key());
-  if(!!profile?.marks!==marked)profile=null
+  if(!!profile?.marks!==marked)profile=null;
+  if(operator&&profile&&(profile.resolution.join()!==size.join()||
+    (profile.raw&&profile.raw.join()!==raw.join()))){geometry.incompatible=true;profile=null}
+  if(operator&&!profile&&geometry.cropped&&read('profile:'+source+(preset==='720'?':720':'')))geometry.incompatible=true
 }
-turn.onclick=()=>{
-  if(!live||busy||editing||!operator)return;
-  if(!write(rotationKey(),!rotated))return;
-  rotated=!rotated;
-  readCameraProfile();layoutVideo();ready();
-  notice(profile?'Восстановлены профиль и поле этого поворота.':'Выложите горизонтальный ряд и сохраните калибровку для этого поворота.')
-};
+function updateMeter(){
+  meter?.stop();$('#metrics').hidden=!diagnostics;
+  if(!diagnostics)return;
+  meter=cameraMeter(video,'checkout',preset,$('#metrics output'),()=>[...liveCameraTracks].filter(t=>t.readyState==='live').length);
+  $('#downloadStats').onclick=()=>meter.download()
+}
 function releaseCamera(){
   cameraEpoch++;
   stream?.getTracks().forEach(t=>{t.onended=null;t.stop()});
   stream=null;video.pause();video.srcObject=null;live=false;
-  turn.hidden=true
+  liveCameraTracks.clear();geometry=null
 }
 function pauseInBackground(){
   if(!operator||!stream)return;
@@ -277,7 +279,6 @@ if(operator){
 function stop(){
   if(editing)endField();
   suspended=false;releaseCamera();
-  rotated=false;layoutVideo();
   if(frame){frame.width=frame.height=0;frame=null}
   canvas.width=canvas.height=0;blob=null;
   source='';profile=null;state('Камера выключена')
@@ -294,25 +295,9 @@ async function openCamera(){
   stop();busy=true;ready();state('Подключение…');
   const epoch=cameraEpoch;
   try{
-    const constraints={width:{ideal:1920},height:{ideal:1080}};
+    const constraints=operator?mobileVideo(preset,selected):{width:{ideal:1920},height:{ideal:1080}};
     if(selected)constraints.deviceId={exact:selected};
-    else if(operator)constraints.facingMode={ideal:'environment'};
-    if(operator){
-      // Cap the preview frame rate, keeping the capture pixels for measurement.
-      const limit=reduced?1280:1920;
-      constraints.frameRate=reduced?{ideal:12,max:15}:{ideal:15,max:18};
-      constraints.width={ideal:limit,max:limit};
-      constraints.height={ideal:reduced?720:1080,max:limit}
-    }
-    const acquire=async()=>{
-      try{return await navigator.mediaDevices.getUserMedia({video:constraints,audio:false})}
-      catch(e){
-        if(!operator||e.name!=='OverconstrainedError'||epoch!==cameraEpoch)throw e;
-        constraints.frameRate={ideal:reduced?12:15};
-        return navigator.mediaDevices.getUserMedia({video:constraints,audio:false})
-      }
-    };
-    const opening=acquire().then(s=>{
+    const opening=navigator.mediaDevices.getUserMedia({video:constraints,audio:false}).then(s=>{
       if(epoch!==cameraEpoch||operator&&document.hidden){
         s.getTracks().forEach(t=>t.stop());throw Error('Камера на паузе.')
       }
@@ -321,11 +306,10 @@ async function openCamera(){
     stream=await deadline(opening,20000,'Нет ответа камеры.');
     const t=stream.getVideoTracks()[0];
     source='cam:'+(operator?(t.getSettings().deviceId||t.getSettings().facingMode||'default'):t.getSettings().deviceId);
-    video.srcObject=stream;
+    liveCameraTracks.add(t);video.srcObject=stream;
     await deadline(video.play(),8000,'Нет изображения.');
     if(epoch!==cameraEpoch)return;
-    rotated=operator&&video.videoHeight>video.videoWidth&&read(rotationKey(),false);
-    readCameraProfile();layoutVideo();
+    readCameraProfile();
     t.onended=()=>{
       if(epoch!==cameraEpoch)return;
       if(result){releaseCamera();suspended=true;state('Камера отключена');render();return}
@@ -343,9 +327,7 @@ function captureFrame(){
   if(frame.width!==width)frame.width=width;
   if(frame.height!==height)frame.height=height;
   const g=frame.getContext('2d');
-  g.save();
-  if(rotated){g.translate(0,height);g.rotate(-Math.PI/2)}
-  g.drawImage(video,0,0);g.restore();blob=null
+  g.drawImage(video,...centerFrame(video,operator).slice(0,4),0,0,width,height);blob=null
 }
 async function loadPicture(file,kind){
   const picture=await createImageBitmap(file);
@@ -398,13 +380,17 @@ async function scan(setup,empty=false){
   try{
     if(stream){
       if(video.readyState<2||!video.videoWidth)throw Error('Дождитесь кадра с камеры.');
+      if(operator&&geometry.raw.join()!==[video.videoWidth,video.videoHeight].join()){
+        readCameraProfile();throw Error('Кадр изменился. Проверьте поле и повторите снимок.')
+      }
       captureFrame()
     }
     if(operator&&isCam()&&profile&&!setup&&(profile.resolution[0]!==frame.width||profile.resolution[1]!==frame.height))
       throw Error('Верните исходную ориентацию телефона или выберите «Новый ряд» в настройках.');
+    const capturedRaw=geometry?.raw,capturedSlot=key();
     const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95)),5000,'Кадр не готов. Повторите снимок.');
     if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
-    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks()};
+    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&(layout.value==='double'||!profile)?null:profile,markers:hasMarks(),...(setup?{layout:layout.value}:{})};
     const request=async()=>{
       // Capture immediately, but respect the 250 ms interval on the operator socket.
       const wait=nextUploadAt-performance.now();
@@ -420,10 +406,12 @@ async function scan(setup,empty=false){
       notice(info.note+' Яркость '+info.range.join('–')+' из 255.',true);
       return
     }
-    result=info;live=false;if(operator&&stream)video.pause();video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
+    result=info;if(operator&&isCam()){result.raw=capturedRaw;result.slot=capturedSlot}
+    live=false;if(operator&&stream)video.pause();video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
     state(setup?'Сверка ряда':source==='demo'?'Учебный чек':'Проверка кадра');
     if(setup){
-      notice('Сверьте все пять подписей на кадре. '+(result.profile.learned?'Сохранить оборотную сторону?':'Оранжевые контуры вне ряда не войдут в профиль.'))
+      notice(result.calibrationError||(layout.value==='double'?'Сверьте обе строки 1, 2, 5, 10, 20. Светлые сверху, тёмные снизу.':
+        result.profile.learned?'Сверьте все пять подписей оборота.':'Сверьте пять подписей слева направо.'),!!result.calibrationError)
     }else{
       counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
       const issues=result.coins.filter(c=>!c.value);
@@ -441,9 +429,13 @@ async function scan(setup,empty=false){
   }finally{controller.abort();busy=false;render();resumeIfNeeded()}
 }
 async function saveProfile(){
+  if(!result?.profile||result.calibrationError||busy)return;
   const next={...result.profile};
-  if(!write(key(),next))return;
-  profile=next;
+  if(operator&&isCam())next.raw=geometry?.raw||result.raw;
+  if(!write(result.slot||key(),next))return;
+  if(stream&&operator)readCameraProfile();
+  layout.value='single';
+  if(!operator||!stream)profile=next;
   if(source==='demo')await example(2);else ready()
 }
 function dialog(title,html){
@@ -506,9 +498,13 @@ $('#settings').onclick=async()=>{
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
   if(operator&&mode==='idle'){
     const row=document.createElement('label');
-    row.innerHTML='<input type="checkbox" id="reduced"> Снизить нагрузку · до 1280 × 720, около 12 кадров/с. Потребуется отдельный ряд.';
+    row.innerHTML='Видео · цель 30 кадров/с<select id="preset"><option value="auto">Авто</option><option value="720">720p</option><option value="1080">1080p</option></select>';
     devices.parentElement.after(row);
-    $('#reduced').checked=reduced
+    $('#preset').value=preset;
+    const diag=document.createElement('div');
+    diag.innerHTML='<label><input type="checkbox" id="diagnostics"> Замеры камеры без снимков</label><p>Чтобы сравнить, выключите камеру и откройте <a href="/bench.html">стенд без кассы</a>. Скачайте замеры до перехода.</p>';
+    row.after(diag);$('#diagnostics').checked=diagnostics;
+    diag.querySelector('a').onclick=e=>{if(stream){e.preventDefault();alert('Сначала выключите камеру в кассе.')}}
   }
   if(!fieldError()){
     action('Отступы рабочей зоны',()=>{modal.close();beginField()},false,body)
@@ -517,9 +513,12 @@ $('#settings').onclick=async()=>{
   }
   if(live)action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
-    const next=$('#reduced')?.checked??reduced;
-    const changed=selected!==devices.value||marked!==marks.checked||next!==reduced;
-    if(next!==reduced){if(!write('reduced',next))return;reduced=next}
+    const next=$('#preset')?.value??preset;
+    const changed=selected!==devices.value||marked!==marks.checked||next!==preset;
+    if(next!==preset){if(!write('cameraPreset',next))return;preset=next}
+    if($('#diagnostics')&&diagnostics!==$('#diagnostics').checked){
+      diagnostics=$('#diagnostics').checked;updateMeter()
+    }else if(diagnostics&&changed)updateMeter()
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
     modal.close();if(changed&&stream){stop();openCamera()}
   },true,body);

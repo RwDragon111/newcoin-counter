@@ -1,0 +1,10 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ньюкоины · Проверка камеры</title>
+<style>body{font:16px system-ui;margin:16px;color:#191e27}video{width:100%;aspect-ratio:16/9;object-fit:cover;background:#191e27}button,select{font:inherit;padding:10px}output{display:block;margin:14px 0}</style>
+<body id="bench"><h2>Только камера</h2>
+<video playsinline muted autoplay></video>
+<select aria-label="Разрешение"><option value="auto">Авто</option><option value="720">720p</option><option value="1080">1080p</option></select>
+<button id="run">Запустить</button><output>Цель — 30 кадров/с</output>
+<button id="export" disabled>Скачать замеры</button>
+<p>Проверьте каждый режим при том же свете и положении телефона. Замеры за последние 10 минут остаются на устройстве. Кадры не сохраняются.</p>
+<a href="/">Вернуться в кассу</a><script src="/camera.js"></script></body></html>

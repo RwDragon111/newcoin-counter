@@ -46,7 +46,14 @@ test('pairing, origin, expiry, isolation and bounded uploads',async t=>{
     assert.equal((await post(path,jpg,a)).status,403);
   }
   const first=await post('/row',jpg,a);
-  assert.deepEqual(await first.json(),{coins:[]});
+  const {coins,draft}=await first.json();
+  assert.deepEqual(coins,[]);
+  assert.equal((await post('/count',jpg,a)).status,409);
+  const confirm=session=>fetch(url+'/confirm-row',{method:'POST',headers:{
+    Origin:url,'X-Session':session,'X-Draft':draft}});
+  assert.equal((await confirm(b)).status,409);
+  assert.equal((await confirm(a)).status,200);
+  assert.equal((await confirm(a)).status,409);
   assert.equal((await post('/row',jpg,a)).status,429);
   now+=500;
   assert.equal((await post('/count',jpg,b)).status,409);

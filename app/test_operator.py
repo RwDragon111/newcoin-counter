@@ -38,13 +38,17 @@ STREAM = """(()=>{
  const surface=document.createElement('canvas');
  surface.width=1920;surface.height=1080;
  window.makePortrait=()=>{window.portrait=true;surface.width=1080;surface.height=1920};
+ window.makeLandscape=()=>{window.portrait=false;surface.width=1920;surface.height=1080};
  window.paint=async data=>{
    const img=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]));
    const c=surface.getContext('2d');
    c.save();
-   if(window.portrait){c.translate(surface.width,0);c.rotate(Math.PI/2)}
-   c.drawImage(img,0,0,window.portrait?surface.height:surface.width,
-      window.portrait?surface.width:surface.height);c.restore();img.close()
+   c.fillStyle='#efefef';c.fillRect(0,0,surface.width,surface.height);
+   // A real extra object in the source above the visible center crop.
+   if(window.portrait){c.fillStyle='#211f20';c.beginPath();c.arc(430,180,54,0,2*Math.PI);c.fill()}
+   const h=surface.width*9/16;
+   c.drawImage(img,0,(surface.height-h)/2,surface.width,h);
+   c.restore();img.close()
  };
  if(!navigator.mediaDevices){
    // Playwright WebKit on Windows omits Blob bytes in intercepted requests.
@@ -61,13 +65,16 @@ STREAM = """(()=>{
  }
  navigator.mediaDevices.getUserMedia=async ({video})=>{
    if(video.facingMode?.ideal!=='environment')throw Error('Rear camera expected');
-   if(video.frameRate?.max>18)throw Error('Unbounded fps');
-   if(video.width.max===1280){surface.width=1280;surface.height=720}
+   if(video.frameRate?.ideal!==30)throw Error('Expected 30 fps target');
+   if(!window.portrait){
+     const width=video.width?.ideal||1280;
+     if(surface.width!==width){surface.width=width;surface.height=width*9/16}
+   }
    const stream=surface.captureStream(video.frameRate.ideal);
    const track=stream.getVideoTracks()[0];tracks.push(track);
    const timer=setInterval(()=>{
      if(track.readyState==='ended'){clearInterval(timer);return}
-     surface.getContext('2d').fillRect(0,0,1,1)
+     surface.getContext('2d').fillRect((performance.now()/10)%80,0,5,5)
    },1000/video.frameRate.ideal);
    stream.getVideoTracks()[0].getSettings=()=>({deviceId:'rear'});
    setTimeout(()=>surface.getContext('2d').drawImage(surface,0,0),50);
@@ -243,16 +250,22 @@ def test():
             calibrate(b)
             assert b.evaluate('zone()[0]===0')
             assert a.evaluate('zone()[0]===2')
-            # Simulate a portrait device showing a sideways calibration row.
+            # Portrait stream, central 16:9 picture with dark content outside.
             b.click('#camera')
             b.evaluate('makePortrait()')
             paint(b,8)
             b.click('#camera')
-            b.click('#turnCamera')
-            assert b.evaluate('rotated && !profile && videoSize().join() === "1920,1080"')
+            expect(b.locator('video')).to_be_visible()
+            assert b.evaluate('!profile && videoSize().join() === "1080,608" && !document.querySelector("#turnCamera")')
             b.get_by_text('Снять ряд',exact=True).click()
             b.get_by_text('Сохранить ряд',exact=True).click()
             paint(b,2)
+            b.evaluate('makeLandscape()')
+            paint(b,2)
+            assert b.evaluate('profile?.resolution.join()==="1920,1080" && videoSize().join()==="1920,1080"')
+            b.evaluate('makePortrait()')
+            paint(b,2)
+            assert b.evaluate('profile?.resolution.join()==="1080,608" && videoSize().join()==="1080,608"')
             for width,height in ((412,915),(844,390),(412,915)):
                 b.set_viewport_size(dict(width=width,height=height))
                 b.click('#chooseField')
@@ -262,7 +275,7 @@ def test():
                 media=b.locator('video').bounding_box()
                 assert abs(box['width']/box['height']-16/9)<.02
                 assert all(abs(media[k]-box[k])<1.5 for k in box),(media,box)
-                assert b.evaluate('getComputedStyle(video).objectFit==="contain"')
+                assert b.evaluate('getComputedStyle(video).objectFit==="cover"')
                 for u,v in ((.9,.8),(.15,.1)):
                     b.touchscreen.tap(box['x']+box['width']*u,box['y']+box['height']*v)
                 assert b.evaluate('!editing.start')
@@ -277,7 +290,7 @@ def test():
             background(b,True)
             assert b.evaluate("tracks.every(t=>t.readyState==='ended')")
             background(b,False)
-            assert b.evaluate("live && rotated && tracks.filter(t=>t.readyState==='live').length===1")
+            assert b.evaluate("live && profile && tracks.filter(t=>t.readyState==='live').length===1")
             if os.getenv('CAMERA_SOAK'):
                 import statistics
                 import time
@@ -286,6 +299,7 @@ def test():
                 a.on('request',lambda r:requests.append(1) if r.url.endswith('/scan') else None)
                 start=time.monotonic()
                 times=[]
+                a.evaluate("diagnostics=true;updateMeter()")
                 for i in range(75):
                     if i%10==0:
                         a.set_viewport_size(dict(width=844,height=390) if i%20 else dict(width=390,height=844))
@@ -293,7 +307,7 @@ def test():
                         a.click('#camera')
                         a.click('#camera')
                         expect(a.locator('video')).to_be_visible()
-                    a.wait_for_timeout(2350)
+                    a.wait_for_timeout(4010)
                     assert len(requests)==i
                     a.click('#actions .primary')
                     expect(a.locator('#sum')).to_have_text('76')
@@ -303,6 +317,12 @@ def test():
                     if (i+1)%15==0:
                         print(i+1,'scans, median',statistics.median(times[-15:]),flush=True)
                 assert len(requests)==len(times)
+                print('Meter',a.evaluate("""()=>{
+                  const m=meter.samples.filter(s=>!s.paused);
+                  return {samples:m.length,live:Math.max(...m.map(s=>s.activeStreams)),
+                    first:m.slice(0,15).map(s=>s.fps),last:m.slice(-15).map(s=>s.fps),
+                    tasks:m.reduce((n,s)=>n+s.longTasks,0),heap:[m[0]?.heapMB,m.at(-1)?.heapMB]}
+                }"""),flush=True)
                 print('Seconds, p50, p95, max',round(time.monotonic()-start),
                       statistics.median(times),sorted(times)[71],max(times),flush=True)
             # Rapid retry must not be rejected by the operator rate limiter.
@@ -324,6 +344,7 @@ def test():
                 a.click('#actions .primary')
             review(a,3)
             review(b,3)
+            assert b.evaluate('result.coins.length===10 && frame.width===1080 && frame.height===608')
             background(b,True)
             background(b,False)
             assert b.evaluate("mode==='review' && result && sum(counts)===76 && !stream")
@@ -381,16 +402,36 @@ def test():
             a.wait_for_selector('#camera')
             assert a.evaluate("!!read('profile:cam:rear') && read('area:cam:rear')[0]===2")
             a.click('#settings')
-            a.check('#reduced')
+            a.select_option('#preset','720')
             a.click('dialog .primary')
             paint(a,8)
             a.click('#camera')
             a.get_by_text('Снять ряд',exact=True).wait_for()
-            assert a.evaluate("reduced && !profile && !!read('profile:cam:rear')")
+            assert a.evaluate("preset==='720' && !profile && !!read('profile:cam:rear')")
             paint(a,8)
             a.get_by_text('Снять ряд',exact=True).click()
             a.get_by_text('Сохранить ряд',exact=True).click()
             paint(a,2)
+            # Double calibration shares the scan path and requires explicit approval.
+            from test_rows import scene,rows
+            import cv2
+            def show(objects):
+                data=base64.b64encode(cv2.imencode('.png',scene(objects))[1]).decode()
+                a.evaluate('x=>paint(x)',data)
+                a.wait_for_timeout(350)
+            a.select_option('#layout','double')
+            show(rows[:7]+rows[8:])
+            a.get_by_text('Настроить',exact=True).click()
+            expect(a.locator('#message')).to_contain_text('3 (5 НК)')
+            assert a.evaluate('!!profile && !profile.learned && !result.profile')
+            a.click('#actions button')
+            show(rows)
+            a.get_by_text('Настроить',exact=True).click()
+            a.get_by_text('Сохранить оба ряда',exact=True).click()
+            assert a.evaluate('profile.learned')
+            a.get_by_text('Посчитать',exact=True).click()
+            expect(a.locator('#sum')).to_have_text('76')
+            a.click('#actions button:first-child')
             # Simulate a hung scan, release the busy state, then submit a fresh frame.
             a.evaluate('''()=>{
                 const original=window.fetch;
@@ -404,6 +445,32 @@ def test():
             expect(a.locator('#message')).to_contain_text('Нет ответа кассы',timeout=19000)
             a.get_by_text('Посчитать',exact=True).click()
             expect(a.locator('#sum')).to_have_text('76')
+            if os.getenv('CAMERA_BENCH'):
+                for url in (PHONE+'/bench.html',PHONE):
+                    for setting in ('auto','720','1080'):
+                        a.goto(url)
+                        minimal=url.endswith('html')
+                        if minimal:
+                            a.select_option('select',setting)
+                            a.click('#run')
+                            expect(a.locator('#export')).to_be_enabled()
+                        else:
+                            a.click('#settings')
+                            a.select_option('#preset',setting)
+                            a.check('#diagnostics')
+                            a.click('dialog .primary')
+                            a.click('#camera')
+                            expect(a.locator('video')).to_be_visible()
+                        a.wait_for_timeout(4700)
+                        with a.expect_download() as event:
+                            a.click('#export' if minimal else '#downloadStats')
+                        data=event.value.path().read_text('utf8')
+                        assert not any(key in data for key in ('deviceId','groupId','rear','token','cookie','image'))
+                        records=[s for s in json.loads(data) if not s['paused']]
+                        assert len(records)>=3 and all(s['activeStreams']==1 for s in records)
+                        print(records[-1]['mode'],setting,records[-1]['source'],[s['fps'] for s in records],flush=True)
+                        a.click('#run' if minimal else '#camera')
+                        assert a.evaluate("tracks.every(t=>t.readyState==='ended')")
             browser.close()
             print('TLS verified, restart, shared code, two isolated browser contexts, synthetic stream, range, 3 rounds, duplicate and revocation OK')
         finally:

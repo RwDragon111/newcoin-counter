@@ -3,7 +3,7 @@ import numpy as np
 from vision import plane, detect
 
 
-def phone(frame, mode, sizes=None, zone=None):
+def phone(frame, mode, sizes=None, zone=None, back=None, layout=None):
     h, w = frame.shape[:2]
     if max(w, h) > 2048 or min(w, h) < 480 or mode not in ('field', 'row', 'count'):
         raise ValueError('Снимите всё поле крупнее. Минимум 480 пикселей по короткой стороне.')
@@ -18,19 +18,20 @@ def phone(frame, mode, sizes=None, zone=None):
     if mode == 'field':
         return dict(marks=marks)
     if mode == 'row':
-        result = detect(frame, 'calibrate', markers=True)
-        if len(result['coins']) != 5:
-            raise ValueError('Оставьте только пять целых монет в ряд.')
-        sizes = result['profile']['sizes']
-        return dict(marks=marks, sizes=sizes, coins=result['coins'])
+        prior=dict(resolution=[w,h],marks=marks,sizes=sizes,back=back or sizes) if sizes else None
+        result=detect(frame,'calibrate',profile=prior,markers=True,layout=layout)
+        saved=result['profile']
+        return dict(marks=marks,sizes=saved and saved['sizes'],coins=result['coins'],
+                    back=saved['back'] if saved and saved['learned'] else None,
+                    calibrationError=result.get('calibrationError'))
     if not sizes or len(sizes) != 5:
         raise ValueError('Сначала снимите ряд.')
     # Markers restore the same 5 px/mm plane, regardless of sensor or zoom.
-    profile = dict(resolution=[w,h], marks=marks, sizes=sizes, back=sizes)
+    profile = dict(resolution=[w,h], marks=marks, sizes=sizes, back=back or sizes)
     result = detect(frame, profile=profile, markers=True, zone=zone)
     coins = result['coins']
     for coin in coins:
-        if coin['side'] == 'B' and not coin['shape']:
+        if not back and coin['side'] == 'B' and not coin['shape']:
             coin.update(value=None, shape='Переверните монету цифрами вверх.')
     if len(coins) > 100:
         raise ValueError('Слишком много контуров. Уберите лишнее с поля.')

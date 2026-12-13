@@ -32,6 +32,7 @@ ASSETS = {'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css
 
 
 
+ASSETS['/camera.js']=('camera.js','text/javascript')
 ASSETS['/field.js']=('field.js','text/javascript')
 ASSETS['/favicon.svg']=('favicon.svg','image/svg+xml')
 ASSETS['/account.js']=('account.js','text/javascript; charset=utf-8')

@@ -1,7 +1,7 @@
 'use strict';
 const el=id=>document.getElementById(id);
 const canvas=el('image'),ctx=canvas.getContext('2d');
-let session='',calibrated=false,shot=null,amount=0,working=false,valid=false;
+let draft=null,session='',calibrated=false,shot=null,amount=0,working=false,valid=false;
 const say=t=>{el('msg').textContent=t};
 const areaKey='newcoins:phone:field:v1';
 let zone=[0,0,0,0],corners=null,clean=null;
@@ -35,7 +35,7 @@ const sliders=['Слева','Сверху','Справа','Снизу'].map((nam
 el('whole').onclick=()=>sliders.forEach(input=>{input.value=0;input.oninput()});
 updateZone();
 function clear(){
-  corners=null;clean=null;
+  draft=null;corners=null;clean=null;
   shot=null;valid=false;amount=0;
   el('manual').value='';el('sum').textContent='';
   el('qty').textContent='';el('breakdown').replaceChildren();
@@ -54,8 +54,12 @@ function update(){
   el('zonePanel').hidden=!calibrated;
   sliders.forEach(s=>s.disabled=working);
   el('step').textContent=calibrated?'Подсчёт':'Калибровка';
-  el('guide').textContent=calibrated?'Монеты цифрами вверх в один слой. Оставьте видимыми все четыре точки поля A4.':
-    'На компьютере откройте «Настройка» → «Распечатать поле A4». Снимите на нём ряд 1, 2, 5, 10, 20 цифрами вверх. После выбора фото отправится на кассу для проверки границ.';
+  el('guide').textContent='Монеты в один слой. Оставьте видимыми все четыре точки поля A4.';
+  el('mode').hidden=calibrated;
+  el('confirmRow').hidden=!draft;
+  el('layout').disabled=working;
+  if(!calibrated)el('guide').textContent='На компьютере откройте «Настройка → Распечатать поле A4». В кадре нужны четыре точки. Слева направо 1, 2, 5, 10, 20. '+
+    (el('layout').value==='double'?'Светлые сверху, тёмные снизу.':'Сначала светлый ряд. Для оборота после сохранения выберите новый ряд и переверните монеты.');
   el('samples').hidden=calibrated;
   el('scan').textContent=calibrated?'Посчитать':'Сверить ряд';
   document.querySelectorAll('button').forEach(b=>b.disabled=working);
@@ -79,6 +83,8 @@ async function post(path,body){
   }
   const headers={'Content-Type':path==='/pair'?'text/plain':'image/jpeg'};
   if(session)headers['X-Session']=session;
+  if(path==='/row')headers['X-Layout']=el('layout').value;
+  if(path==='/confirm-row')headers['X-Draft']=draft;
   if(path==='/count')headers['X-Zone']=zone.join(',');
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);
   let r;
@@ -151,14 +157,19 @@ function draw(coins){
     ctx.fillStyle=color;ctx.fillText(c.value||'?',c.x,c.y);
   }
 }
+el('layout').onchange=()=>{if(draft)clear();update();say('')};
+el('confirmRow').onclick=()=>work(async()=>{
+  await post('/confirm-row','');
+  calibrated=true;clear();say('Калибровка сохранена. Снимите монеты для подсчёта.')
+});
 el('scan').onclick=()=>work(async()=>{
   if(!valid)return;
-  const {marks,coins,note}=await post(calibrated?'/count':'/row',shot);
+  const {marks,coins,note,calibrationError,draft:id}=await post(calibrated?'/count':'/row',shot);
   const edge=coins.some(edgeCoin);
   showField(el('field'),canvas.width,canvas.height,marks,calibrated?zone:null,edge);
   draw(coins);valid=false;el('scan').hidden=true;
   if(!calibrated){
-    shot=null;calibrated=true;say('Ряд распознан. Сверьте метки и снимите монеты для подсчёта.');
+    shot=null;draft=id;say(calibrationError||'Сверьте все подписи и сохраните калибровку.');
     return;
   }
   const accepted=coins.filter(c=>c.value);
