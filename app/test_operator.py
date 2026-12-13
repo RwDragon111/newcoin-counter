@@ -539,6 +539,52 @@ def test():
             a.get_by_text('Проверить доступ',exact=True).wait_for()
             assert a.evaluate('deviceName==="Касса 390" && !desk')
             a.click('#close')
+            # Verify on-demand network errors are not misreported as camera failures,
+            # camera switches clean up old tracks, #field hides over uncropped live video,
+            # listCameras preserves explicit selection before permission, and mid-open pause resumes.
+            a.click('#camera')
+            expect(a.locator('#state')).to_contain_text('Стоп-кадр')
+            a.evaluate('''()=>{
+                const orig=window.fetch;
+                window.fetch=(path,opts)=>{
+                    if(path==='/scan'){window.fetch=orig;return Promise.reject(new TypeError('Failed to fetch'))}
+                    return orig(path,opts)
+                }
+            }''')
+            a.click('#actions .primary')
+            expect(a.locator('#message')).to_contain_text('окно запуска')
+            assert a.evaluate("!stream && tracks.every(t=>t.readyState==='ended')")
+            a.click('#settings')
+            a.uncheck('#onDemand')
+            a.check('#diagnostics')
+            a.select_option('#devices','front')
+            a.click('dialog .primary')
+            expect(a.locator('video')).to_be_visible()
+            assert a.evaluate("getComputedStyle(document.querySelector('#field')).display==='none'")
+            for dev in ('second',''):
+                a.click('#settings')
+                a.select_option('#devices',dev)
+                a.click('dialog .primary')
+                expect(a.locator('video')).to_be_visible()
+            assert a.evaluate("live && tracks.filter(t=>t.readyState==='live').length===1")
+            assert a.evaluate("getComputedStyle(document.querySelector('#field')).display==='block'")
+            assert a.evaluate("""async()=>{
+                const s=document.createElement('select'),orig=navigator.mediaDevices.enumerateDevices;
+                navigator.mediaDevices.enumerateDevices=async()=>[{deviceId:'',kind:'videoinput',label:''}];
+                try{await listCameras(s,'rear');return s.value==='rear'}finally{navigator.mediaDevices.enumerateDevices=orig}
+            }""")
+            a.click('#camera')
+            a.evaluate('window.late=true')
+            a.click('#camera')
+            a.wait_for_timeout(150)
+            background(a,True)
+            a.wait_for_timeout(700)
+            assert a.evaluate("suspended && !stream && tracks.every(t=>t.readyState==='ended')")
+            a.evaluate('window.late=false')
+            background(a,False)
+            expect(a.locator('video')).to_be_visible()
+            assert a.evaluate("live && !suspended && tracks.filter(t=>t.readyState==='live').length===1")
+            a.click('#camera')
             print('Fresh-frame timeout, stale device, quadrilateral, name and rejoin OK',flush=True)
             if os.getenv('CAMERA_BENCH'):
                 for url in (PHONE+'/bench.html',PHONE):

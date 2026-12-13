@@ -16,17 +16,31 @@ from vision import detect
 ROOT = Path(__file__).resolve().parent
 from ledger import Ledger
 VERIFY='--verify' in sys.argv
+ISOLATED = VERIFY or os.getenv('NEWCOINS_ISOLATED') == '1'
 INNER = os.environ.pop('NEWCOINS_INNER') if '--node-child' in sys.argv else None
-PORT = 17840 if VERIFY else 17839
-try:
-    ledger=Ledger({}) if VERIFY else Ledger()
-except (OSError,ValueError,TypeError,AttributeError):
-    ledger=Ledger({})
-    print('Ошибка параметров таблицы. Включён локальный режим.')
+PORT = int(os.getenv('NEWCOINS_PORT') or (17840 if VERIFY else 17839))
+if not 1024 <= PORT <= 65535:
+    raise ValueError('Port must be 1024..65535')
+DATA_DIR = Path(os.environ['NEWCOINS_DATA_DIR']) if os.getenv('NEWCOINS_DATA_DIR') else None
+if DATA_DIR:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = (DATA_DIR / 'pending.sqlite3') if DATA_DIR else None
+if ISOLATED and not VERIFY:
+    ledger=Ledger({}, path=DB_PATH)
+else:
+    try:
+        ledger=Ledger({}) if VERIFY else Ledger()
+    except (OSError,ValueError,TypeError,AttributeError):
+        ledger=Ledger({})
+        print('Ошибка параметров таблицы. Включён локальный режим.')
+    if DATA_DIR:
+        ledger=Ledger(path=DB_PATH)
 HOST = f'127.0.0.1:{PORT}'
 URL = 'http://'+HOST
 from google_link import setup
 connection=setup(URL,ledger,VERIFY)
+if ISOLATED and not VERIFY:
+    connection=setup(URL,ledger,True)
 ASSETS = {'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css','text/css'),
           '/app.js':('app.js','text/javascript'),'/plate':('plate.html','text/html; charset=utf-8')}
 
@@ -79,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             with connection.lock:
                 return self.reply(connection.ledger.info())
         if path=='/ping':
-            return self.reply({'app':'newcoins-17839','version':5})
+            return self.reply({'app':f'newcoins-{PORT}','version':5})
         if path not in CACHE:
             return self.send_error(404)
         self.reply(*CACHE[path])
@@ -146,7 +160,7 @@ if __name__=='__main__':
     except OSError:
         try:
             running=json.load(urlopen(URL+'/ping',timeout=2))
-            if running.get('app')=='newcoins-17839':
+            if running.get('app')==f'newcoins-{PORT}':
                 if running.get('version')!=5:
                     sys.exit('Закройте старое окно запуска Ньюкоинов и повторите запуск.')
                 if not VERIFY and '--quiet' not in sys.argv:
@@ -154,7 +168,7 @@ if __name__=='__main__':
                 sys.exit(0)
         except (URLError,ValueError, TimeoutError):
             pass
-        sys.exit('Port 17839 is unavailable')
+        sys.exit(f'Port {PORT} is unavailable')
     print('Ньюкоины  •  '+URL+'   |   Чтобы остановить, закройте это окно.')
     if not VERIFY and '--quiet' not in sys.argv:
         webbrowser.open(URL+('/?test' if test else '/'))

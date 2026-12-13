@@ -12,7 +12,15 @@ import {once} from 'node:events';
 import {isIPv4} from 'node:net';
 
 const root=fileURLToPath(new URL('.', import.meta.url));
-const local='127.0.0.1', port=17839, phonePort=17841;
+const local='127.0.0.1';
+function readPort(value,fallback){
+  if(value===undefined||value==='')return fallback;
+  const n=Number(value);
+  if(!Number.isInteger(n)||n<1024||n>65535)throw Error('Укажите порт от 1024 до 65535.');
+  return n
+}
+const port=readPort(process.env.NEWCOINS_PORT,17839), phonePort=readPort(process.env.NEWCOINS_PHONE_PORT,17841);
+if(port===phonePort)throw Error('Порты кассы и телефона должны различаться.');
 const privateIP=ip=>isIPv4(ip)&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 const number=ip=>ip.split('.').reduce((v,n)=>(v<<8)+Number(n),0);
 export function selectLAN(address, networks){
@@ -404,7 +412,7 @@ export async function start(net,tls=null){
     };
     const shift=net?shiftGate(call,!!tls):null;
     await listen(desktop(call,close,shift),local,port);
-    console.log('Касса  http://127.0.0.1:17839   ·   Ctrl+C для выхода');
+    console.log('Касса  http://127.0.0.1:'+port+'   ·   Ctrl+C для выхода');
     if(net){
       let pending;
       const display=url=>{pending='Телефон  '+url+'   ·   Код в меню «Настройка» на ноутбуке'};

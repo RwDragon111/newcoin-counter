@@ -13,8 +13,8 @@ from playwright.sync_api import sync_playwright, expect
 from test_vision import synthetic, row
 
 ROOT=Path(__file__).resolve().parents[1]
-LOCAL='http://127.0.0.1:17839'
-MOBILE='http://127.0.0.1:17841'
+LOCAL='http://127.0.0.1:'+os.getenv('NEWCOINS_PORT','17839')
+MOBILE='http://127.0.0.1:'+os.getenv('NEWCOINS_PHONE_PORT','17841')
 
 
 def shot(layout, rotate=False):

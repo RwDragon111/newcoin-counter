@@ -62,7 +62,10 @@ const zone=()=>isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null;
 function outline(offsets=editing?.draft??zone()){
   const [w,h]=live?videoSize():[frame?.width,frame?.height];
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
-  showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,result?.coins.some(edgeCoin))
+  const activeZone=offsets?.v===2?validQuad(offsets.points):Array.isArray(offsets)&&offsets.some(Boolean);
+  const warning=!!result?.coins.some(edgeCoin);
+  showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,warning);
+  if(live&&operator&&!editing&&!marks&&!activeZone&&!warning)$('#field').style.display='none'
 }
 // The editor only owns a draft. Scans always read the committed offsets.
 let editing=null;
@@ -242,7 +245,7 @@ function ready(){
     isCam()?'Выложите монеты в один слой с промежутками.':'Проверьте масштаб. Для снимка с другой высоты повторите настройку.');
   render()
 }
-let suspended=false, cameraEpoch=0;
+let suspended=false, cameraEpoch=0, lastStopAt=0;
 function videoSize(){return centerFrame(video,operator).slice(4)}
 function describeCamera(){
   if(!operator||!live||!stream||stream.getVideoTracks()[0]?.muted)return;
@@ -270,7 +273,12 @@ function updateMeter(){
 function releaseCamera(keep=false){
   cameraEpoch++;requestCamera?.abort();requestCamera=null;
   meter?.bind(null);
-  stream?.getTracks().forEach(t=>{t.onended=t.onmute=t.onunmute=null;t.stop()});
+  const old=video.srcObject;
+  let hadLive=false;
+  for(const s of new Set([stream,old].filter(Boolean))){
+    s.getTracks().forEach(t=>{if(t.readyState==='live')hadLive=true;t.onended=t.onmute=t.onunmute=null;t.stop()});
+  }
+  if(hadLive)lastStopAt=performance.now();
   stream=null;video.pause();video.srcObject=null;live=false;
   liveCameraTracks.clear();if(!keep)geometry=null
 }
@@ -281,7 +289,7 @@ function pauseInBackground(){
     if(requestCamera)releaseCamera(true);
     return
   }
-  if(!stream){if(requestCamera)releaseCamera();return}
+  if(!stream&&!requestCamera)return;
   if(editing)endField();
   suspended=true;
   releaseCamera();
@@ -322,6 +330,16 @@ async function acquireCamera(fresh){
   const epoch=cameraEpoch;
   requestCamera=new AbortController();
   const {signal}=requestCamera;
+  const cooldown=lastStopAt?150-(started-lastStopAt):0;
+  if(cooldown>0){
+    await new Promise((resolve,reject)=>{
+      const onAbort=()=>{clearTimeout(timer);reject(Error('Съёмка отменена.'))};
+      if(signal.aborted)return onAbort();
+      signal.addEventListener('abort',onAbort,{once:true});
+      const timer=setTimeout(()=>{signal.removeEventListener('abort',onAbort);resolve()},cooldown)
+    });
+    if(signal.aborted||epoch!==cameraEpoch||operator&&document.hidden)throw Error('Съёмка отменена.');
+  }
   const constraints=operator?mobileVideo(preset,selected):{width:{ideal:1920},height:{ideal:1080}};
   if(selected&&!operator)constraints.deviceId={exact:selected};
   const s=await deadline(openVideo(constraints,signal),15000,'Нет ответа камеры.');
@@ -332,8 +350,8 @@ async function acquireCamera(fresh){
   const t=s.getVideoTracks()[0];
   liveCameraTracks.add(t);video.srcObject=s;
   if(fresh){video.hidden=false;canvas.hidden=true;$('#empty').hidden=true}
-  meter?.bind(t,cameraChoice,started);
   await deadline(video.play(),6500,'Нет изображения.');
+  meter?.bind(t,cameraChoice,started);
   if(fresh)await freshVideoFrame(video,t,signal);
   if(signal.aborted||epoch!==cameraEpoch||t.readyState!=='live'||operator&&document.hidden)
     throw Error('Съёмка отменена.');
@@ -375,6 +393,7 @@ async function openCamera(){
     if(onDemand)await still();else await acquireCamera(false);
     ready()
   }catch(e){
+    if(suspended){releaseCamera();ready();return}
     stop();ready();notice(cameraError(e),true)
   }finally{busy=false;render();resumeIfNeeded()}
 }
@@ -435,11 +454,13 @@ async function scan(setup,empty=false){
   const controller=new AbortController();
   const start=performance.now();busy=true;render();
   const snapshot=onDemand&&isCam();
-  let frameMs,sample;
+  let frameMs,sample,fromCamera=false;
   try{
     if(snapshot){
       shotRequest=controller;
+      fromCamera=true;
       await still();
+      fromCamera=false;
       frameMs=Math.round(performance.now()-start);
       sample=meter?.samples.at(-1)
     }else if(stream){
@@ -492,7 +513,7 @@ async function scan(setup,empty=false){
     if(snapshot){result.frameMs=frameMs;if(sample?.frameMs)sample.resultMs=result.latency}
     $('#timer').textContent=(snapshot?'Кадр '+frameMs+' мс · всего ':'')+result.latency+' мс'
   }catch(e){
-    notice(snapshot?cameraError(e):e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
+    notice(fromCamera?cameraError(e):e instanceof TypeError?'Проверьте, что окно запуска открыто.':e.message,true)
   }finally{shotRequest=null;controller.abort();busy=false;render();resumeIfNeeded()}
 }
 async function saveProfile(){
@@ -586,11 +607,13 @@ $('#settings').onclick=async()=>{
     if(fresh!==onDemand){if(!write('onDemand',fresh))return;onDemand=fresh}
     cameraChoice=cameraAlias(devices);
     if(next!==preset){if(!write('cameraPreset',next))return;preset=next}
+    selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
+    const restart=changed&&isCam();
+    if(restart)stop();
     if($('#diagnostics')&&diagnostics!==$('#diagnostics').checked){
       diagnostics=$('#diagnostics').checked;updateMeter()
-    }else if(diagnostics&&changed)updateMeter()
-    selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
-    modal.close();if(changed&&isCam()){stop();openCamera()}else render()
+    }else if(diagnostics&&changed)updateMeter();
+    modal.close();if(restart)openCamera();else render()
   },true,body);
   ownerControls(body);
   if(!operator&&!busy&&mode==='idle')action('Завершить работу',async()=>{

@@ -18,7 +18,11 @@ async function listCameras(select,choice){
   try{
     const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId);
     cams.forEach((d,i)=>select.add(new Option((i+1)+' · '+(d.label||'Камера'),d.deviceId)));
-    if(cams.some(c=>c.deviceId===choice))select.value=choice
+    if(cams.some(c=>c.deviceId===choice))select.value=choice;
+    else if(choice&&choice!=='front'&&!cams.length){
+      select.add(new Option('Выбранная камера',choice));
+      select.value=choice
+    }
   }catch{}
 }
 function cameraAlias(select){
@@ -89,14 +93,16 @@ function cameraMeter(video,mode,preset,output,streams){
   const samples=[],intervals=[],start=performance.now();
   const rvfc=typeof video.requestVideoFrameCallback==='function';
   const mute=()=>muted++,unmute=()=>unmuted++;
+  const clearFrames=()=>{previous=presented=undefined};
   function bind(track,choice,at=performance.now()){
     bound?.removeEventListener('mute',mute);bound?.removeEventListener('unmute',unmute);
     bound=track;
     if(!track)return;
     source=choice;opened=at;muted=unmuted=missed=0;
-    intervals.length=0;previous=presented=undefined;last=performance.now();lastFrames=0;
+    intervals.length=0;clearFrames();last=performance.now();lastFrames=video.getVideoPlaybackQuality?.().totalVideoFrames??0;
     track.addEventListener('mute',mute);track.addEventListener('unmute',unmute)
   }
+  video.addEventListener('pause',clearFrames);
   const frame=(now,meta)=>{
     if(previous!==undefined){
       intervals.push(now-previous);
@@ -147,6 +153,7 @@ function cameraMeter(video,mode,preset,output,streams){
     samples.push(sample);if(samples.length>600)samples.shift();return sample
   },stop(){
     bind(null);
+    video.removeEventListener('pause',clearFrames);
     clearInterval(timer);observer?.disconnect();
     if(rvfc)video.cancelVideoFrameCallback(callback)
   },download(){
@@ -176,9 +183,10 @@ if(document.querySelector('#bench')){
     timer=setTimeout(()=>{stopBench();output.textContent='Нет ответа. Смените камеру.'},16000);
     try{
       const s=await openVideo(mobileVideo(preset.value,choice.value),controller.signal);
-      if(token!==attempt||document.hidden){s.getTracks().forEach(t=>t.stop());return}
+      if(token!==attempt||document.hidden){s.getTracks().forEach(t=>t.stop());if(token===attempt)stopBench();return}
       video.srcObject=s;await video.play();
-      if(token!==attempt)return;
+      if(token!==attempt||document.hidden){s.getTracks().forEach(t=>t.stop());if(token===attempt)stopBench();return}
+      meter?.stop();
       meter=cameraMeter(video,'minimal',preset.value,output,()=>Number(!!video.srcObject?.active));
       clearTimeout(timer);
       meter.bind(s.getVideoTracks()[0],cameraAlias(choice),start);
