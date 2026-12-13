@@ -93,17 +93,18 @@ dialog{color:inherit;padding:24px;border:0;border-radius:18px;width:min(560px,94
   .operator .line button{min-height:36px;min-width:40px}
 }
 
-.operator #stage{width:100%;min-height:0;aspect-ratio:16/9;flex:none;border-radius:8px}
-.operator video{object-fit:cover;object-position:center}
+.operator #stage{width:100%;min-height:0;aspect-ratio:16/9;max-height:76svh;flex:none;border-radius:8px}
+.operator video{object-fit:contain;object-position:center}
 #rowMode,#metrics{font-size:13px;margin:0 0 10px;color:#555d6c}
 #rowMode:not([hidden]){display:flex;justify-content:space-between;align-items:center}
 #rowMode select{padding:7px 10px;background:white;border:1px solid var(--line);border-radius:8px}
 .operator #empty{padding:8px}
 .operator #empty svg{display:none}
 @media(max-width:770px){
+  .operator #stage{max-height:58svh}
   .operator #stage:has(#empty:not([hidden])){min-height:200px}
   .operator #empty h1{font-size:20px}
 }
 @media(orientation:landscape) and (max-height:560px){
-  .operator #stage{max-height:78svh;max-width:138.67svh;align-self:center}
+  .operator #stage{max-height:78svh;align-self:center}
 }

@@ -6,7 +6,10 @@ function mobileVideo(preset,device){
   else settings.facingMode={ideal:device==='front'?'user':'environment'};
   if(preset==='native')return settings;
   settings.frameRate={ideal:30};
-  if(preset!=='auto'){
+  if(preset==='wide'){
+    settings.width={ideal:1600};
+    settings.height={ideal:1200}
+  }else if(preset!=='auto'){
     settings.width={ideal:preset==='720'?1280:1920};
     settings.height={ideal:preset==='720'?720:1080}
   }
@@ -81,9 +84,9 @@ function freshVideoFrame(video,track,signal){
 }
 function centerFrame(video,crop){
   const w=video.videoWidth,h=video.videoHeight;
-  if(!crop||!w||!h)return [0,0,w,h,w,h];
-  const sw=Math.min(w,h*16/9),sh=Math.min(h,w*9/16);
-  return [(w-sw)/2,(h-sh)/2,sw,sh,Math.round(sw),Math.round(sh)]
+  if(!w||!h)return [0,0,0,0,0,0];
+  const k=crop?Math.min(1,1920/Math.max(w,h)):1;
+  return [0,0,w,h,Math.round(w*k),Math.round(h*k)]
 }
 // No stream, frame copies, storage or network of its own. Samples are opt-in,
 // bounded to ten minutes and only include numeric/categorical camera settings.

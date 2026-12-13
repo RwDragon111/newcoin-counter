@@ -221,7 +221,7 @@ async function operatorAction(req,res,call,shift,s){
   const opts=operatorOptions(req.headers['x-options']);
   const body=await read(req,8000000);
   if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
-  const out=await call('/detect',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify(opts)});
+  const out=await call('/detect',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify({...opts,handheld:true})});
   if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
   const {coins,profile,marks,note,level,ms,objects,range,calibrationError}=JSON.parse(out.bytes);
   return reply(res,200,{coins,profile,marks,note,level,ms,objects,range,calibrationError})

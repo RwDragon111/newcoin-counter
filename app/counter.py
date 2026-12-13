@@ -1,6 +1,7 @@
 """Loopback-only service for a single cashier. No frames saved or sent onward."""
 import json
 import os
+import socket
 import threading
 import sys
 import time
@@ -61,6 +62,13 @@ for number, picture in images().items():
 class LocalServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR can let two servers share the same live port.
     allow_reuse_address = False
+
+    def process_request(self, request, client_address):
+        try:
+            request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        super().process_request(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):

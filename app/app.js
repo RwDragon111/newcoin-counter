@@ -15,8 +15,8 @@ let diagnostics=false,meter,geometry=null,requestCamera,shotRequest;
 let onDemand=operator&&read('onDemand',false);
 let cameraChoice=selected==='front'?'user':selected?'explicit':'environment';
 const liveCameraTracks=new Set();
-const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='auto'?':auto':preset==='native'?':native':'')+
-  (geometry?.cropped?':center:'+geometry.raw.join('x'):''):'');
+const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='auto'?':auto':preset==='native'?':native':preset==='wide'?':wide':''):'');
+const sameScale=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&((a[0]===b[0]&&a[1]===b[1])||(a[0]===b[1]&&a[1]===b[0]));
 const layout=$('#layout');
 function guide(){
   return layout.value==='double'?'Сверху светлые, снизу тёмные. В каждом ряду слева направо 1, 2, 5, 10, 20. Оставьте зазоры.':
@@ -64,6 +64,7 @@ function outline(offsets=editing?.draft??zone()){
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
   const activeZone=offsets?.v===2?validQuad(offsets.points):Array.isArray(offsets)&&offsets.some(Boolean);
   const warning=!!result?.coins.some(edgeCoin);
+  if(operator)stage.style.aspectRatio=w&&h?w+'/'+h:'';
   showField($('#field'),w,h,marks,marks&&mode==='setup'?null:offsets,warning);
   if(live&&operator&&!editing&&!marks&&!activeZone&&!warning)$('#field').style.display='none'
 }
@@ -256,12 +257,10 @@ function describeCamera(){
 }
 function readCameraProfile(){
   const raw=[video.videoWidth,video.videoHeight],size=videoSize();
-  geometry={raw,cropped:operator&&raw.join()!==size.join()};
+  geometry={raw,cropped:false};
   profile=read(key());
   if(!!profile?.marks!==marked)profile=null;
-  if(operator&&profile&&(profile.resolution.join()!==size.join()||
-    (profile.raw&&profile.raw.join()!==raw.join()))){geometry.incompatible=true;profile=null}
-  if(operator&&!profile&&geometry.cropped&&read('profile:'+source+(preset==='720'?':720':'')))geometry.incompatible=true
+  if(operator&&profile&&!(marked&&profile.marks)&&!sameScale(profile.resolution,size)){geometry.incompatible=true;profile=null}
 }
 function updateMeter(){
   meter?.stop();meter=null;$('#metrics').hidden=!diagnostics;
@@ -309,6 +308,7 @@ function stop(){
   suspended=false;releaseCamera();
   if(frame){frame.width=frame.height=0;frame=null}
   canvas.width=canvas.height=0;blob=null;
+  if(operator)stage.style.aspectRatio='';
   source='';profile=null;state('Камера выключена')
 }
 function deadline(promise,ms,message){
@@ -357,7 +357,7 @@ async function acquireCamera(fresh){
     throw Error('Съёмка отменена.');
   const settings=t.getSettings();
   const next='cam:'+(operator?(settings.deviceId||settings.facingMode||selected||'default'):settings.deviceId);
-  if(fresh&&source&&(next!==source||geometry?.raw.join()!==[video.videoWidth,video.videoHeight].join()))
+  if(fresh&&source&&(next!==source||!sameScale(geometry?.raw,[video.videoWidth,video.videoHeight])))
     throw Error('Изменились камера или ориентация. Нажмите «Обновить кадр» и проверьте поле.');
   if(!source){source=next;readCameraProfile()}
   if(fresh){
@@ -466,15 +466,15 @@ async function scan(setup,empty=false){
     }else if(stream){
       if(stream.getVideoTracks()[0].muted)throw Error('Нет свежего видео. Подождите или смените источник.');
       if(video.readyState<2||!video.videoWidth)throw Error('Дождитесь кадра с камеры.');
-      if(operator&&geometry.raw.join()!==[video.videoWidth,video.videoHeight].join()){
+      if(operator&&!sameScale(geometry?.raw,[video.videoWidth,video.videoHeight])){
         readCameraProfile();throw Error('Кадр изменился. Проверьте поле и повторите снимок.')
       }
       captureFrame()
     }
-    if(operator&&isCam()&&profile&&!setup&&(profile.resolution[0]!==frame.width||profile.resolution[1]!==frame.height))
-      throw Error('Верните исходную ориентацию телефона или выберите «Новый ряд» в настройках.');
+    if(operator&&isCam()&&profile&&!setup&&!(hasMarks()&&profile.marks)&&!sameScale(profile.resolution,[frame.width,frame.height]))
+      throw Error('Изменилось разрешение камеры. Выберите «Новый ряд» в настройках.');
     const capturedRaw=geometry?.raw,capturedSlot=key();
-    const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.95)),5000,'Кадр не готов. Повторите снимок.');
+    const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',setup?.92:operator?.86:.92)),5000,'Кадр не готов. Повторите снимок.');
     if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
     const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&(layout.value==='double'||!profile)?null:profile,markers:hasMarks(),...(setup?{layout:layout.value}:{})};
     const request=async()=>{
@@ -586,7 +586,7 @@ $('#settings').onclick=async()=>{
   const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
   if(operator&&mode==='idle'){
     const row=document.createElement('label');
-    row.innerHTML='Параметры видео<select id="preset"><option value="native">Без ограничений</option><option value="auto">Авто</option><option value="720">720p</option><option value="1080">1080p</option></select>';
+    row.innerHTML='Параметры видео<select id="preset"><option value="native">Без ограничений</option><option value="auto">Авто</option><option value="wide">Широкий 4:3</option><option value="720">720p</option><option value="1080">1080p</option></select>';
     devices.parentElement.after(row);
     $('#preset').value=preset;
     const diag=document.createElement('div');

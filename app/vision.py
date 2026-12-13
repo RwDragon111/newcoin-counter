@@ -12,19 +12,27 @@ cv.setNumThreads(3)
 def plane(frame):
     # Four blue markers on the corners of a 260 x 170 mm rectangle.
     h, w = frame.shape[:2]
-    mask = cv.inRange(cv.cvtColor(frame, cv.COLOR_BGR2HSV), (98, 100, 65), (131, 255, 255))
+    scale = 2 if min(h, w) >= 720 else 1
+    small = cv.resize(frame, (w // scale, h // scale), interpolation=cv.INTER_AREA) if scale > 1 else frame
+    sh, sw = small.shape[:2]
+    mask = cv.inRange(cv.cvtColor(small, cv.COLOR_BGR2HSV), (98, 100, 65), (131, 255, 255))
+    sx, sy = w / sw, h / sh
     centers = []
     for contour in cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)[0]:
         (x, y), r = cv.minEnclosingCircle(contour)
-        if 3 < r < min(h, w)*.08 and cv.contourArea(contour) > 1.45*r*r:
-            centers.append((x, y))
+        if max(2.0, 3 / scale) < r < min(sh, sw) * .08 and cv.contourArea(contour) > 1.45 * r * r:
+            centers.append((x * sx, y * sy))
     if len(centers) != 4:
         return frame, None, None
     p = np.float32(centers)
-    s, d = p.sum(axis=1), p[:, 0]-p[:, 1]
-    p = p[[s.argmin(), d.argmax(), s.argmax(), d.argmin()]]
-    if not cv.isContourConvex(p) or cv.contourArea(p) < h*w*.22:
+    c = p.mean(axis=0)
+    p = p[np.argsort(np.arctan2(p[:, 1] - c[1], p[:, 0] - c[0]))]
+    p = np.roll(p, -int(np.argmin(p.sum(axis=1))), axis=0)
+    if not cv.isContourConvex(p) or cv.contourArea(p) < h * w * .08:
         return frame, None, None
+    a, b, c_len, d = np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1)
+    if b + d > a + c_len:
+        p = np.roll(p, -1, axis=0)
     q = np.float32([[0, 0], [1300, 0], [1300, 850], [0, 850]])
     m = cv.getPerspectiveTransform(p, q)
     return cv.warpPerspective(frame, m, (1300, 850)), np.linalg.inv(m), p.tolist()
@@ -41,31 +49,43 @@ def masks(frame, trace=None):
         rim=np.r_[grid[:y].ravel(),grid[-y:].ravel(),grid[y:-y,:x].ravel(),grid[y:-y,-x:].ravel()]
         return float(np.median(np.r_[grid.ravel(),rim]))
     level,base=background(g),background(warmth)
+    def gt(arr,val):
+        return cv.threshold(arr,int(np.floor(val)),255,cv.THRESH_BINARY)[1]
+    def lt(arr,val):
+        return cv.threshold(arr,int(np.ceil(val))-1,255,cv.THRESH_BINARY_INV)[1]
     # A white sheet can be darker than a coin on the next table.
     # Evaluate chroma and luminance separately at every exposure.
-    warm=(warmth>max(29,base+21)) & (cv.subtract(g,b)>max(10,base*.36)) & (g>level*.47)
-    bright=g>min(202,max(102,level+39))
+    gb=cv.subtract(g,b)
+    warm=cv.bitwise_and(gt(warmth,max(29,base+21)),gt(gb,max(10,base*.36)))
+    warm=cv.bitwise_and(warm,gt(g,level*.47))
+    bright=gt(g,min(202,max(102,level+39)))
     white=base<33 and level>=95
-    light=warm | (bright if level<171 else (bright & (warmth>base+8))) if white else bright
     if white:
+        light=cv.bitwise_or(warm,bright if level<171 else cv.bitwise_and(bright,gt(warmth,base+8)))
         if level>=170 and base<18 and min(g.shape)>=8:
             # Pale wood on white paper. Use local background chroma as well
             # as an absolute floor to reject neutral grey shadows.
             reduced=cv.resize(warmth,None,fx=.125,fy=.125,interpolation=cv.INTER_AREA)
             local=cv.morphologyEx(reduced,cv.MORPH_OPEN,np.ones((37,37),np.uint8))
             floor=cv.resize(local,(g.shape[1],g.shape[0]))
-            light |= (warmth>max(12,base+10)) & (cv.subtract(warmth,floor)>9) & (cv.subtract(g,b)>6) & (g>level*.55)
+            pale=cv.bitwise_and(gt(warmth,max(12,base+10)),gt(cv.subtract(warmth,floor),9))
+            pale=cv.bitwise_and(pale,gt(gb,6))
+            pale=cv.bitwise_and(pale,gt(g,level*.55))
+            light=cv.bitwise_or(light,pale)
         # Edge evidence breaks shadows bridging adjacent pale tokens.
         chroma_edges=cv.Canny(warmth,38,92)
-        light[(chroma_edges!=0)&(warmth<base+24)]=False
-    dark=(g<min(88,level*.59)) & ((cv.absdiff(r,g)<21)|(g<48))
+        kill=cv.bitwise_and(chroma_edges,lt(warmth,base+24))
+        light=cv.bitwise_and(light,cv.bitwise_not(kill))
+    else:
+        light=bright
+    dark=cv.bitwise_and(lt(g,min(88,level*.59)),cv.bitwise_or(lt(cv.absdiff(r,g),21),lt(g,48)))
     if level<95:
-        dark &= (g+np.int16(17)<level)
+        dark=cv.bitwise_and(dark,lt(g,level-17))
     if trace is not None:
         trace.update(level=level,base=base,masks={},components=[],filtered=[])
+    kernel=cv.getStructuringElement(cv.MORPH_ELLIPSE,(5,5))
     for side,raw in [('A',light),('B',dark)]:
-        mask=cv.medianBlur(raw.astype('uint8')*255,5)
-        kernel=cv.getStructuringElement(cv.MORPH_ELLIPSE,(5,5))
+        mask=cv.medianBlur(raw,5)
         mask=cv.morphologyEx(mask,cv.MORPH_OPEN,kernel)
         if trace is not None:
             trace['masks'][side]=round(cv.countNonZero(mask)/mask.size,6)
@@ -221,9 +241,12 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
                 skip('fragment')
                 continue
             reason = ''
+            convex_tilt = area >= .93 * ha
+            min_aspect = .74 if convex_tilt else .81
+            min_round = .865 if convex_tilt else .895
             if border <= max(2, .04*size):
                 reason = 'Край кадра'
-            elif min(a,b) < .81*max(a,b) or area < .91*ha or roundness < .895:
+            elif min(a,b) < min_aspect*max(a,b) or area < .91*ha or roundness < min_round:
                 reason = 'Форма или наложение'
             elif inverse is not None and (x < 32 or y < 32 or x+bw > w-32 or y+bh > h-32):
                 reason = 'У границы поля'
@@ -265,8 +288,11 @@ def calibrate(coins, marked):
     scale = np.median(scales)
     if np.max(abs(scales/scale-1))>.095 or np.min(np.diff(sizes)/sizes[:-1]) < .12:
         raise ValueError('Проверьте порядок 1, 2, 5, 10, 20 и наклон камеры.')
-    if np.ptp([c['y'] for c in row]) > sizes[-1]*.84:
-        raise ValueError('Выровняйте ряд по горизонтали.')
+    pts = np.array([[c['x'], c['y']] for c in row], float)
+    origin = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - origin)
+    if np.ptp((pts - origin) @ vt[1]) > sizes[-1]*.84:
+        raise ValueError('Выровняйте ряд по линии.')
     if sizes[0] < 36:
         raise ValueError('Приблизьте камеру. Мелкая монета должна быть шире 36 пикселей.')
     if marked and abs(scale/5-1) > .085:
@@ -301,7 +327,19 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution):
     for side in sides:
         name=('Верхний' if side=='A' else 'Нижний') if double else ('Светлый' if side=='A' else 'Тёмный')
         prefix=name+' ряд. '
-        row=sorted(groups[side],key=lambda c:c['x'])
+        items=groups[side]
+        if len(items)>=2:
+            pts=np.array([[c['x'],c['y']] for c in items],float)
+            origin=pts.mean(axis=0)
+            _, _, vt=np.linalg.svd(pts-origin)
+            axis=vt[0]
+            if abs(axis[0])<abs(axis[1])*.35:
+                if axis[1]<0:axis=-axis
+            elif axis[0]<0:
+                axis=-axis
+            row=[items[i] for i in np.argsort((pts-origin)@axis)]
+        else:
+            row=list(items)
         good=[c for c in row if not c['shape']]
         if len(good)!=5 or len(row)!=5:
             # Compare all possible assignments. Never fill a missing slot
@@ -452,14 +490,14 @@ def field_polygon(zone,w,h):
     return poly
 
 
-def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=None, trace=None):
+def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=None, trace=None, handheld=False):
     h,w = frame.shape[:2]
     field, inv, marks = plane(frame) if markers else (frame, None, None)
     if markers and marks is None:
         raise ValueError('Не видны четыре синие метки. Освободите углы поля.')
-    if profile and (profile['resolution']!=[w,h] or bool(profile['marks'])!=markers):
+    if profile and ((sorted(profile['resolution'])!=[min(w,h),max(w,h)] and not (markers and handheld)) or bool(profile['marks'])!=markers):
         raise ValueError('Поле или разрешение изменилось. Повторите настройку.')
-    if profile and markers and np.max(np.linalg.norm(np.array(profile['marks'])-marks,axis=1)) > .045*min(w,h):
+    if profile and markers and not handheld and np.max(np.linalg.norm(np.array(profile['marks'])-marks,axis=1)) > .045*min(w,h):
         raise ValueError('Камера сдвинулась. Верните её на место или повторите настройку.')
     # Insets on a marked sheet belong to the rectified plane. Detect the four
     # anchors on the full photo, then restrict segmentation to the selected pixels.

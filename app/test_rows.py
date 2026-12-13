@@ -157,6 +157,26 @@ def test():
     cv.rectangle(empty,(200,200),(800,220),(94,155,190),-1)
     cv.ellipse(empty,(340,470),(180,42),0,0,360,(160,160,160),-1)
     assert not any(c['value'] for c in vision.detect(empty,profile=profile)['coins'])
+    # Handheld rotation & tilt: 22 deg tilted calibration row + 24 deg perspective coins, plus portrait 4-marker plate.
+    rot_m = cv.getRotationMatrix2D((640, 360), 22, 1.0)
+    centered_row = [(x, 360, v, b) for x, _, v, b in row]
+    tilted_row = cv.warpAffine(scene(centered_row, 240, True), rot_m, (1280, 720), borderValue=(240, 240, 240))
+    tilted_prof = vision.detect(tilted_row, 'calibrate')['profile']
+    assert tilted_prof and len(tilted_prof['sizes']) == 5
+    tilted_pay = cv.warpAffine(scene(dense(), 240, True), cv.getRotationMatrix2D((640, 360), -18, 1.0), (1280, 720), borderValue=(240, 240, 240))
+    tilted_coins = vision.detect(tilted_pay, profile=tilted_prof)['coins']
+    assert sum(c['value'] or 0 for c in tilted_coins) == 77, tilted_coins
+    # Mild perspective pitch (~18 deg around horizontal center axis, preserving median width).
+    src_pts = np.float32([[0, 0], [1280, 0], [1280, 720], [0, 720]])
+    dst_pts = np.float32([[30, 15], [1250, 15], [1310, 705], [-30, 705]])
+    pitch_pay = cv.warpPerspective(scene(dense(), 240, True), cv.getPerspectiveTransform(src_pts, dst_pts), (1280, 720), borderValue=(240, 240, 240))
+    pitch_coins = vision.detect(pitch_pay, profile=tilted_prof)['coins']
+    assert sum(c['value'] or 0 for c in pitch_coins) == 77, pitch_coins
+    # Portrait phone over horizontal 4-marker plate, plus moved handheld markers.
+    m_base = vision.detect(synthetic(row, shift=0), 'calibrate', markers=True)['profile']
+    m_port = cv.rotate(synthetic(pay, shift=120), cv.ROTATE_90_CLOCKWISE)
+    m_res = vision.detect(m_port, profile=m_base, markers=True, handheld=True)['coins']
+    assert sorted(c['value'] for c in m_res) == sorted(V * 2), m_res
     print('Rows, missing slots, sides, perspective, old profiles, contacts and ambiguous sizes OK')
 
 
