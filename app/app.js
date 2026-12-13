@@ -41,6 +41,8 @@ $('#art').innerHTML=values.map((n,i)=>{
 $('#rows').innerHTML=values.map((v,i)=>'<div class="line"><span class="token">'+v+'</span><span class="spacer"></span><button data-step="-1" aria-label="Убрать '+v+'">−</button><b>0</b><button data-step="1" aria-label="Добавить '+v+'">+</button><span class="subtotal">0</span></div>').join('');
 function totals(){
   $('#sum').textContent=sum(counts).toLocaleString('ru');
+  $('#reviewLine').textContent=mode==='review'
+    ? (desk&&sale?saleTitle(sale)+' · ':'')+$('#sum').textContent+' НК' : '';
   $('#sum').setAttribute('aria-label','Скопировать сумму '+sum(counts));
   $('#copied').textContent='';
   $('#count').textContent=counts.reduce((a,b)=>a+b,0)+' шт.';
@@ -100,7 +102,7 @@ function setEditor(open){
   editor.hidden=!open;
   $('header').inert=open;
   stage.classList.toggle('choosing',open);
-  choose.textContent=open?'Отмена':'Выбрать поле';
+  choose.textContent=open?'Отмена':'Калибровка поля';
   choose.setAttribute('aria-expanded',String(open));
   render()
 }
@@ -201,14 +203,31 @@ video.addEventListener('resize',()=>{
     endField();notice('Размер кадра изменился. Выберите поле ещё раз.',true)
   }else outline()
 });
+// Keep the same buttons and event handlers when the viewport changes.
+const compactDesk=matchMedia('(max-width: 1180px), (pointer: coarse) and (max-width: 1366px)');
+function placeActions(){
+  const ground=$('#ground'), near=compactDesk.matches||mode==='setup'||(source&&!profile);
+  const parent=$(near?'.viewer':'#register');
+  if(ground.parentElement!==parent){
+    const focused=ground.contains(document.activeElement)?document.activeElement:null;
+    if(near)stage.after(ground);else parent.append(ground);
+    focused?.focus({preventScroll:true})
+  }
+  ground.hidden=!!editing
+}
+compactDesk.addEventListener('change',placeActions);
+$('#calibrate').onclick=()=>scan(true);
 function render(){
+  placeActions();
   outline();
 
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=onDemand?(isCam()?'Обновить кадр':'Снять для наведения'):stream?'Выключить':'Включить камеру';
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
-  $('#rowMode').hidden=!source||mode!=='idle'||!!editing||source==='demo';
-  layout.disabled=busy||sending;
+  $('.calibration').hidden=mode!=='idle'||source==='demo';
+  $('#rowMode').hidden=!!editing;
+  $('#calibrate').hidden=!source||!profile;
+  $('#calibrate').disabled=layout.disabled=busy||sending;
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
     action('Повторить',ready);
@@ -219,7 +238,6 @@ function render(){
     action(sending?'Отправка…':'Следующий чек',ready,true).disabled=sending
   }else if(!source)action('Начать с камеры',openCamera,true);
   else {
-    if(profile)action('Настроить',()=>scan(true));
     action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;

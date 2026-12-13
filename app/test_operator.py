@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 from local_cert import prepare
 from demo import images
+from layout_checks import check_layout
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = 'http://127.0.0.1:18439'
@@ -273,7 +274,9 @@ def test():
                 page.get_by_text('Снять ряд',exact=True).click()
                 page.get_by_text('Сохранить ряд',exact=True).click()
                 paint(page,2)
+            check_layout(a)
             calibrate(a)
+            check_layout(a)
             a.click('#chooseField')
             a.locator('#margins input[type=number]').first.fill('2')
             a.click('#saveField')
@@ -308,6 +311,7 @@ def test():
             b.evaluate('makePortrait()')
             paint(b,2)
             assert b.evaluate('profile && videoSize().join()==="1080,1920"')
+            check_layout(b)
             for width,height in ((412,915),(844,390),(412,915)):
                 b.set_viewport_size(dict(width=width,height=height))
                 b.click('#chooseField')
@@ -319,6 +323,7 @@ def test():
                 assert b.evaluate('getComputedStyle(video).objectFit==="contain"')
                 for u,v in ((.9,.8),(.15,.8),(.15,.1),(.9,.1)):
                     b.touchscreen.tap(box['x']+box['width']/2+(u-.5)*w*scale,box['y']+box['height']/2+(v-.5)*h*scale)
+                assert abs(b.locator('#stage').bounding_box()['y'] - box['y']) < 1
                 assert b.evaluate('editing.points.length===4'),(width,box,b.evaluate('editing.points'))
                 assert b.evaluate("editing.draft.points.flat().every((v,i)=>Math.abs(v-[90,80,15,80,15,10,90,10][i])<1.1)")
                 b.click('#cancelField')
@@ -376,6 +381,7 @@ def test():
                 page.select_option('#house','20')
                 page.get_by_text('Посчитать',exact=True).click()
                 expect(page.locator('#sum')).to_have_text('76')
+                expect(page.locator('#reviewLine')).to_have_text(f'Дом 20 · {turn}-я инкассация · 76 НК')
                 page.click('#actions .primary')
                 page.get_by_text('Подтвердить запись',exact=True).wait_for()
             for turn in (1,2):

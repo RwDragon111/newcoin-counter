@@ -62,6 +62,7 @@ def mobile(browser,code,width,height):
         page.click('#join button')
         expect(page.locator('#desk')).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        assert page.evaluate("document.querySelector('#scan').getBoundingClientRect().bottom <= innerHeight")
         return page
     a,b=connect(),connect()
     def load(layout,rotate=False):
@@ -175,10 +176,11 @@ def test():
             assert len(code)==4
             mobile(browser,code,390,844)
             mobile(browser,code,412,915)
+            mobile(browser,code,360,740)
         finally:
             finish(proc)
         browser.close()
-    print(browser_name,'desktop, stop, 2 phones, EXIF, 30 NK, copy fallback and edge OK')
+    print(browser_name,'desktop, stop, 3 pairs of phones, EXIF, 30 NK, copy fallback and edge OK')
 
 
 if __name__=='__main__':

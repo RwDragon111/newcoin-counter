@@ -6,6 +6,7 @@ import base64
 import tempfile
 from test_vision import synthetic,row,pay
 from pathlib import Path
+from layout_checks import check_layout
 
 url='http://127.0.0.1:'+os.getenv('COIN_TEST_PORT','17840')+'/?test'
 def video_frame(layout,gain=1):
@@ -55,6 +56,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, sync_playwrig
         page.keyboard.press('Space')
         until('mode==="'+mode+'" && !busy')
     launch()
+    check_layout(page)
     click('#settings')
     page.check('#markers')
     click('dialog .primary')
@@ -78,10 +80,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, sync_playwrig
     until("mode==='setup' && !busy")
     click('#actions .primary')
     paint(video_frame([(x,y,v,True) for x,y,v,_ in row]))
-    click('#actions button:first-child')
+    click('#calibrate')
     until("mode==='setup'")
     click('#actions .primary')
     assert page.evaluate('profile.learned')
+    check_layout(page)
     # Pick opposite corners on the perspective-corrected sheet in live video.
     click('#chooseField')
     for uv in [[.86,.84],[.12,.84],[.12,.18],[.86,.18]]:
