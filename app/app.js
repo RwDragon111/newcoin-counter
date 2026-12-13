@@ -97,9 +97,7 @@ function fieldError(){
 }
 function setEditor(open){
   $('#register').hidden=open;
-  if(operator)$('#ground').hidden=open;
   editor.hidden=!open;
-  if(!open)editor.style.minHeight='';
   $('header').inert=open;
   stage.classList.toggle('choosing',open);
   choose.textContent=open?'Отмена':'Выбрать поле';
@@ -185,7 +183,6 @@ function pointField(event){
   const path=fieldPath(shown,hasMarks()?profile.marks:null,width,height);
   const valid=validQuad(shown);
   drawCorners(anchor,path,points.length,scale,valid);
-  if(!$('#margins').hidden&&editor.offsetHeight)editor.style.minHeight=editor.offsetHeight+'px';
   $('#margins').hidden=true;$('#rectangle').hidden=false;
   saveField.disabled=points.length!==4||!valid;
   editing.draft=valid?{v:2,points:shown}:null;
@@ -210,8 +207,8 @@ function render(){
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=onDemand?(isCam()?'Обновить кадр':'Снять для наведения'):stream?'Выключить':'Включить камеру';
   $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
-  layout.disabled=busy||sending||!source||mode!=='idle'||!!editing||source==='demo';
-  $('#rowMode').classList.toggle('disabled',layout.disabled);
+  $('#rowMode').hidden=!source||mode!=='idle'||!!editing||source==='demo';
+  layout.disabled=busy||sending;
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
     action('Повторить',ready);
@@ -679,8 +676,7 @@ document.addEventListener('keydown',e=>{
 if(operator){
   $('#demo').hidden=true;
   $('#privacy').textContent=devicePrivacy;
-  document.body.classList.add('operator');
-  $('#stage').after($('#ground'))
+  document.body.classList.add('operator')
 }
 ready();
 restoreDesk();
