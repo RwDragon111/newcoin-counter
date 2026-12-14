@@ -185,3 +185,7 @@ main:has(.viewer > #ground) aside{min-height:0;align-self:start}
   .viewer:has(> #ground) #empty p{margin:4px 0}
   #empty h1{font-size:18px}
 }
+
+#deviceLookup{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#deviceLookup input{min-width:0;flex:1 1 150px;padding:9px;border:1px solid #c9cdd1;border-radius:8px}
+#deviceLookup+small{display:block;overflow-wrap:anywhere;margin:4px 0 12px}

@@ -59,8 +59,36 @@ function editPhoneName(body){
    finally{save.disabled=false}
  },false,body)
 }
+function deviceLookup(body){
+ const section=document.createElement('section');
+ section.innerHTML='<h3>Чей телефон?</h3><form id="deviceLookup">'+
+   '<input name="tag" aria-label="ID устройства" placeholder="ID из заметки" maxlength="16" autocomplete="off" spellcheck="false">'+
+   '<button type="submit">Найти</button></form>'+
+   '<small role="status">Введите 8 символов из строки «Устройство» в заметке ячейки.</small>';
+ const form=section.querySelector('form'),field=form.elements.tag,out=section.querySelector('small');
+ let request=0;
+ field.oninput=()=>{request++;out.textContent=''};
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   const tag=field.value.trim().toUpperCase(),current=++request;
+   if(!/^[A-HJ-NP-Z2-9]{8}$/.test(tag)){
+     out.textContent='Нужен ID из 8 символов. У старых чеков и чеков ноутбука его может не быть.';return
+   }
+   out.textContent='Поиск на этом ноутбуке…';
+   try{
+     const response=await fetch('/device-lookup',{method:'POST',headers:{'Content-Type':'application/json','X-Newcoins':'owner'},body:JSON.stringify({tag})});
+     if(!response.ok)throw Error();
+     const {name}=await response.json();
+     if(current===request)out.textContent=name===null?'Такого ID на этом ноутбуке нет. Проверьте заметку чека.':
+       tag+' · '+(name||'Телефон без имени')+' (имя при подтверждении)'
+   }catch{if(current===request)out.textContent='Не удалось проверить ID на ноутбуке. Повторите поиск.'}
+ };
+ body.prepend(section)
+}
+
 async function ownerControls(body){
  if(operator){editPhoneName(body);return}
+ deviceLookup(body);
  try{
    const flags=await (await fetch('/ping')).json();
    if(!flags.operators||!body.isConnected||!modal.open||!$('#markers'))return;
@@ -84,13 +112,17 @@ async function ownerControls(body){
        else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group);
        if(data.open||data.devices.length){
          action('Обновить телефоны',()=>update('status'),false,group);
-         for(const {label,name,allowed} of data.devices){
+         for(const {label,name,allowed,tag} of data.devices){
            const title=name?name+' · '+label:label;
            if(!data.open){
              const p=document.createElement('p');p.textContent=title;group.append(p);continue
            }
            action((allowed?'Отозвать ':'Подтвердить ')+title,
-             ()=>update(allowed?'revoke':'allow',label,data.shift),false,group)
+             ()=>update(allowed?'revoke':'allow',label,data.shift),false,group);
+           if(tag){
+             const badge=document.createElement('small');
+             badge.textContent='ID устройства · '+tag;group.append(badge)
+           }
          }
        }
      }catch{info.textContent='Проверьте состояние смены на ноутбуке.'}

@@ -105,11 +105,21 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(*CACHE[path])
 
     def do_POST(self):
-        paths = ('/detect','/ledger','/stop','/google') + (('/phone',) if INNER else ())
+        paths = ('/detect','/ledger','/stop','/google','/device-lookup') + (('/phone','/device-register') if INNER else ())
         if (not self.allowed() or self.headers.get('Host')!=HOST or
                 self.headers.get('Origin')!=URL or self.path not in paths):
             return self.send_error(403)
         try:
+            if self.path in ('/device-register','/device-lookup'):
+                n=int(self.headers['Content-Length'])
+                if self.headers.get('Content-Type')!='application/json' or not 0<n<512:
+                    return self.send_error(400)
+                data=json.loads(self.rfile.read(n))
+                if self.path=='/device-register':
+                    return self.reply({'tag':ledger.register_device(data['name'])})
+                if self.headers.get('X-Newcoins')!='owner':
+                    return self.send_error(403)
+                return self.reply({'name':ledger.lookup_device(data.get('tag'))})
             if self.path=='/google':
                 n=int(self.headers['Content-Length'])
                 if self.headers.get('Content-Type')!='application/json' or not 0<n<512:
@@ -127,7 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('Content-Type')!='application/json' or not 0<n<8192:
                     return self.send_error(400)
                 with connection.lock:
-                    return self.reply(connection.ledger.submit(json.loads(self.rfile.read(n))))
+                    device=self.headers.get('X-Approved-Device') if INNER else None
+                    return self.reply(connection.ledger.submit(json.loads(self.rfile.read(n)),device=device))
             start = time.perf_counter()
             options = json.loads(self.headers['X-Options'])
             n = int(self.headers['Content-Length'])

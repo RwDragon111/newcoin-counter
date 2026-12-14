@@ -126,6 +126,8 @@ def owner(op='status',**fields):
 def launch(folder):
     for port in [18439,18441]:
         with socket.socket() as sock:
+            if os.name=='posix':
+                sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)  # restart after TIME_WAIT
             sock.bind(('127.0.0.1',port))
     entry="""import {start,credentials} from './server.js';
       await start({address:'127.0.0.1',internal:true,netmask:'255.255.255.255'},credentials('127.0.0.1','tls'))"""
@@ -177,7 +179,8 @@ def test():
         proc,newcode=launch(folder)
         try:
             assert code!=newcode
-            browser=pw.webkit.launch() if os.getenv('ENGINE')=='webkit' else pw.chromium.launch(channel='chrome')
+            browser=pw.webkit.launch() if os.getenv('ENGINE')=='webkit' else pw.chromium.launch(**(
+                {'executable_path':os.environ['BROWSER_EXE']} if os.getenv('BROWSER_EXE') else {'channel':'chrome'}))
             desktop=browser.new_page()
             desktop.goto(LOCAL)
             desktop.click('#account')
@@ -191,7 +194,7 @@ def test():
                 ctx.route(PHONE+'/**',verified)
                 ctx.add_init_script(STREAM)
                 page=ctx.new_page()
-                page.set_default_timeout(5500)
+                page.set_default_timeout(15000 if os.getenv('BROWSER_EXE') else 5500)
                 page.goto(PHONE)
                 name='Касса '+str(width)
                 page.fill('#phoneName',name)
@@ -199,7 +202,7 @@ def test():
                 page.click('#join button')
                 page.wait_for_selector('#camera')
                 assert page.evaluate('isSecureContext && !document.cookie && document.documentElement.scrollWidth<=innerWidth')
-                assert page.evaluate("""async()=>{for(const path of ['/google','/ledger','/stop','/shift','/detect','/oauth.local.json']){
+                assert page.evaluate("""async()=>{for(const path of ['/google','/ledger','/stop','/shift','/detect','/device-lookup','/device-register','/oauth.local.json']){
                   const r=await fetch(path,{method:'POST',headers:operatorHeaders});if(r.ok)return false
                 }return true}""")
                 page.click('#settings')
@@ -227,6 +230,16 @@ def test():
                 return page
 
             a,b=connect(390),connect(412)
+            assert not a.locator('#deviceLookup').count()
+            original={d['label']:d['tag'] for d in owner()['devices']}
+            tag_a,tag_b=(original[p.evaluate('deviceLabel')] for p in [a,b])
+            assert tag_a!=tag_b and all(re.fullmatch('[A-HJ-NP-Z2-9]{8}',v) for v in original.values())
+            def lookup(tag,expected):
+                desktop.fill('#deviceLookup input',tag)
+                desktop.click('#deviceLookup button')
+                expect(desktop.locator('#deviceLookup+small')).to_contain_text(expected)
+            lookup(tag_a.lower(),'Касса 390')
+            lookup('0000','8 символов')
             # Names can coincide. Grants follow the random session label.
             b.click('#settings')
             b.fill('#phoneName','Касса 390')
@@ -238,6 +251,10 @@ def test():
                 label=phone.evaluate('deviceLabel')
                 desktop.get_by_text('Отозвать Касса 390 · '+label,exact=True).wait_for()
             assert a.evaluate('deviceLabel')!=b.evaluate('deviceLabel')
+            lookup(tag_b.lower(),'Касса 412')
+            assert {d['label']:d['tag'] for d in owner()['devices']}==original
+            assert a.evaluate("""async()=> (await fetch('/device-lookup',{method:'POST',
+                headers:{'X-Newcoins':'owner','Content-Type':'application/json'},body:'{}'})).status===403""")
             for payload in [{'name':' '},{'name':'A'*33},{'name':'new','device':a.evaluate('deviceLabel')}]:
                 b.wait_for_timeout(300)
                 assert b.evaluate("""async data=>(await fetch('/name',{method:'POST',
@@ -403,6 +420,8 @@ def test():
             assert (folder/'app'/'sent').read_text().splitlines()==['1 20','2 20','3 20']
             with sqlite3.connect(folder/'app'/'pending.sqlite3') as db:
                 assert db.execute("SELECT COUNT(*) FROM orders WHERE state='sent'").fetchone()==(3,)
+                saved=dict(db.execute("SELECT turn,tag FROM orders JOIN order_devices ON receipt=id"))
+                assert saved[1]==saved[2]==tag_a and saved[3] in (tag_a,tag_b)
             # Force two simultaneous requests through distinct connections to the real ledger.
             raw = dict(date='2026-01-01T00:00:00.000Z',house='22',turn=2,counts=[1,0,0,0,0],total=1)
             def race(phone):
@@ -441,6 +460,8 @@ def test():
             a.wait_for_timeout(300)
             desktop.get_by_text('Закрыть смену для телефонов',exact=True).click()
             desktop.get_by_text('Открыть смену для телефонов',exact=True).wait_for()
+            lookup(tag_a,'Касса 390')
+            lookup(tag_b,'Касса 412')
             assert a.evaluate('async()=>!(await operatorDesk())')
             a.wait_for_timeout(320)
             assert a.evaluate("""async()=> (await fetch('/sale',{method:'POST',

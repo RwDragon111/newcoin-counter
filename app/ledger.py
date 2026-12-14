@@ -1,10 +1,11 @@
 """Per-event outbox. Only the explicit confirm and retry actions dispatch records."""
 import json
+import secrets
 from pathlib import Path
 import sqlite3
 from contextlib import closing
 from threading import Lock
-from sheets import SheetWriter
+from sheets import SheetWriter, DEVICE_ALPHABET
 from uuid import UUID
 
 BASE=Path(__file__).resolve().parent
@@ -44,7 +45,31 @@ class Ledger:
                     thirdError=('Не удалось проверить заголовок третьей инкассации.' if self.check_header
                                 else '' if third else 'Для 3-й нужен один столбец «Третья инкассация».'))
 
-    def submit(self, entry):
+    def register_device(self, name):
+        """An approval snapshot. Session labels and phone credentials stay in Node."""
+        if not isinstance(name,str) or len(name)>32:
+            raise ValueError('Проверьте имя телефона.')
+        with LOCK,closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS devices(tag TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL)')
+            for _ in range(12):
+                tag=''.join(secrets.choice(DEVICE_ALPHABET) for _ in range(8))
+                if db.execute('INSERT OR IGNORE INTO devices VALUES (?,?)',(tag,name.strip())).rowcount:
+                    return tag
+            raise ValueError('Не удалось назначить ID устройства. Повторите подтверждение.')
+
+    def lookup_device(self, tag):
+        if not isinstance(tag,str) or not tag.isascii():
+            return None
+        tag=tag.strip().upper()
+        if len(tag)!=8 or any(c not in DEVICE_ALPHABET for c in tag) or not self.path.exists():
+            return None
+        with LOCK,closing(sqlite3.connect(self.path)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").fetchone():
+                return None
+            row=db.execute('SELECT name FROM devices WHERE tag=?',(tag,)).fetchone()
+            return row[0] if row else None
+
+    def submit(self, entry, *, device=None):
         if not self.enabled:
             return {'status':'offline'}
         info=self.info()
@@ -63,14 +88,24 @@ class Ledger:
         body=json.dumps(row,sort_keys=True,ensure_ascii=False)
         with LOCK,closing(sqlite3.connect(self.path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, event TEXT, house TEXT, turn INTEGER, body TEXT, state TEXT, UNIQUE(event,house,turn))')
-            db.execute('INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?)',
-                       (ident,row['event'],house,turn,body,'pending'))
+            # Do not change the original JSON equality check or migrate old receipts.
+            db.execute('CREATE TABLE IF NOT EXISTS order_devices(receipt TEXT PRIMARY KEY, tag TEXT NOT NULL)')
+            inserted=db.execute('INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?)',
+                                (ident,row['event'],house,turn,body,'pending')).rowcount
+            if inserted and device is not None:
+                saved=db.execute('INSERT INTO order_devices SELECT ?,tag FROM devices WHERE tag=?',
+                                 (ident,device)).rowcount
+                if not saved:
+                    raise ValueError('Сначала подтвердите телефон на ноутбуке.')
             db.commit()
             found=db.execute('SELECT body,state FROM orders WHERE id=?',(ident,)).fetchone()
             if not found or found[0]!=body:
                 return {'status':'duplicate'}
             if found[1] in ('sent','conflict'):
                 return {'status':found[1]}
+            snapshot=db.execute('SELECT tag FROM order_devices WHERE receipt=?',(ident,)).fetchone()
+            if snapshot:
+                row['device']=snapshot[0]
             try:
                 reply=self.deliver(row)
                 status=reply.get('status','pending') if reply.get('id')==ident else 'pending'
