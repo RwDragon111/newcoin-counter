@@ -15,7 +15,7 @@
   <button id="chooseField" aria-controls="zoneEditor" aria-expanded="false">Калибровка поля</button>
   <div id="rowMode">
     <label for="layout">Калибровка монет</label>
-    <select id="layout"><option value="light">Светлая сторона</option><option value="dark">Чёрная сторона</option></select>
+    <select id="layout"><option value="light">Светлая сторона</option><option value="dark">Чёрная сторона</option><option value="double">Два ряда</option></select>
     <button id="calibrate" hidden>Настроить</button>
   </div>
 </div>
@@ -46,8 +46,8 @@
     </div>
     <p id="rangeError" role="alert"></p>
   </form>
-  <select id="house" aria-label="Торговый дом"></select>
   <p id="checkoutStatus" role="status"></p>
+  <select id="house" aria-label="Торговый дом" aria-describedby="checkoutStatus"></select>
 </section>
 <div id="ground"><div id="metrics" hidden><output></output> <button id="downloadStats">Скачать замеры</button></div><p id="message" role="status">Включите камеру или выберите фото с рядом монет.</p>
 <div id="reviewLine"></div><div id="actions"></div></div>

@@ -3,6 +3,8 @@ from pathlib import Path
 from urllib.parse import quote
 import re
 
+DEVICE_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
 
 class SheetsAPI:
     def __init__(self, config, credentials=None):
@@ -104,10 +106,21 @@ class SheetWriter:
             if not header or header[0].get('formattedValue','').strip()!=expected:
                 return result('pending')
         old=next(iter(self.cell(target)),{})
-        note='Newcoins '+ident
+        legacy='Newcoins '+ident
+        device=entry.get('device')
+        if device is not None and not re.fullmatch('['+DEVICE_ALPHABET+']{8}',device):
+            raise ValueError('Некорректный ID устройства.')
+        note=legacy if device is None else legacy+'\nУстройство: '+device
         value={'numberValue':entry['total']}
         def same(cell):
-            return cell.get('note')==note and cell.get('userEnteredValue')==value
+            existing=cell.get('note','')
+            if cell.get('userEnteredValue')!=value:
+                return False
+            if existing==legacy or existing==note:
+                return True
+            # A previous-format outbox can encounter a newer, fully attributed note.
+            return device is None and bool(re.fullmatch(
+                re.escape(legacy)+r'\nУстройство: ['+DEVICE_ALPHABET+']{8}',existing))
         if same(old):
             return result('sent')
         if any(old.get(field) for field in ('userEnteredValue','effectiveValue','formattedValue','dataValidation','note')):

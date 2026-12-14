@@ -19,7 +19,7 @@ function readPort(value,fallback){
   if(!Number.isInteger(n)||n<1024||n>65535)throw Error('Укажите порт от 1024 до 65535.');
   return n
 }
-const port=readPort(process.env.NEWCOINS_PORT,17839), phonePort=readPort(process.env.NEWCOINS_PHONE_PORT,17841);
+export const port=readPort(process.env.NEWCOINS_PORT,17839), phonePort=readPort(process.env.NEWCOINS_PHONE_PORT,17841);
 if(port===phonePort)throw Error('Порты кассы и телефона должны различаться.');
 const privateIP=ip=>isIPv4(ip)&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 const number=ip=>ip.split('.').reduce((v,n)=>(v<<8)+Number(n),0);
@@ -78,7 +78,7 @@ function service(fn,tls=null){
 export function desktop(call,close,shift=null){
   const host=local+':'+port;
   const pages=new Set(['/','/app.js','/camera.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger','/mat-spec.json',...matTemplates.map(n=>'/mats/'+n)]);
-  const limits=new Map([['/detect',12000000],['/ledger',8191],['/google',511]]);
+  const limits=new Map([['/detect',12000000],['/ledger',8191],['/google',511],['/device-lookup',511]]);
   return service(async(req,res)=>{
     if(req.headers.host!==host)return reject(res);
     let path=req.url==='/?test'?'/':req.url;
@@ -97,6 +97,10 @@ export function desktop(call,close,shift=null){
         return reply(res,200,{stopped:true});
       }
       if(!limits.has(path))return reject(res);
+      if(path==='/device-lookup'){
+        if(req.headers['x-newcoins']!=='owner')return reject(res);
+        headers['X-Newcoins']='owner'
+      }
       if(path==='/detect')headers['X-Options']=req.headers['x-options']||'{}';
       else if(req.headers['content-type']!==json)return reject(res);
       body=await read(req,limits.get(path));
@@ -112,7 +116,7 @@ export function desktop(call,close,shift=null){
 
 // The owner opens one shift from loopback. Only a random shift handle reaches operators.
 // All clients ultimately submit to the same locked SQLite outbox in Ledger.submit().
-export function shiftGate(call,secure=true){
+export function shiftGate(call,secure=true,invite){
   let pairing=null;
   function bind(code,sessions,prune){pairing={code,sessions,prune}}
   const permitted=s=>!!active&&s.grant===active.desk.event&&pairing.sessions.get(s.token)===s;
@@ -126,7 +130,20 @@ export function shiftGate(call,secure=true){
     if(input.op==='allow'||input.op==='revoke'){
       const device=[...pairing.sessions.values()].find(s=>s.label===input.device);
       if(!device||!active||input.shift!==active.desk.event)return null;
-      device.grant=input.op==='allow'?active.desk.event:null
+      const ticket=Symbol();
+      device.approval=ticket;
+      if(input.op==='revoke'){
+        device.grant=null;device.tag=null
+      }else if(!permitted(device)){
+        const snapshot=device.name;
+        const result=await call('/device-register',Buffer.from(JSON.stringify({name:snapshot})),{'Content-Type':json});
+        pairing.prune();
+        if(result.status!==200||device.approval!==ticket||device.name!==snapshot||
+           pairing.sessions.get(device.token)!==device||active?.desk.event!==input.shift)return null;
+        const {tag}=JSON.parse(result.bytes);
+        if(!/^[A-HJ-NP-Z2-9]{8}$/.test(tag))return null;
+        device.tag=tag;device.grant=input.shift
+      }
     }else if(input.op==='close')close();
     else if(input.op==='open'){
       const ticket=++revision;
@@ -142,13 +159,13 @@ export function shiftGate(call,secure=true){
         preferences:createHash('sha256').update(info.event).digest('hex')
       }};
     }
-    const devices=[...pairing.sessions.values()].map(s=>({label:s.label,name:s.name,allowed:permitted(s)}));
+    const devices=[...pairing.sessions.values()].map(s=>({label:s.label,name:s.name,allowed:permitted(s),tag:permitted(s)?s.tag:null}));
     return {title:active?.desk.title||'',open:!!active,shift:active?.desk.event,
-      code:pairing.code,secure:true,devices}
+      code:pairing.code,secure:true,devices,invite}
   }
-  async function submit(entry){
+  async function submit(entry,session){
     const shift=active;
-    if(!shift||entry.event!==shift.desk.event)return null;
+    if(!shift||!session?.tag||!permitted(session)||entry.event!==shift.desk.event)return null;
     const {id,date,house,turn,total,counts}=entry;
     if(!shift.desk.houses.includes(house)||!shift.desk.turns.includes(turn)||
        typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof date!=='string'||
@@ -157,7 +174,7 @@ export function shiftGate(call,secure=true){
        !counts.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=10000)||
        total!==counts.reduce((v,n,i)=>v+n*[1,2,5,10,20][i],0))return null;
     const body=Buffer.from(JSON.stringify({id,date,house,turn,total,counts,event:shift.event}));
-    const response=await call('/ledger',body,{'Content-Type':json});
+    const response=await call('/ledger',body,{'Content-Type':json,'X-Approved-Device':session.tag});
     if(response.status===422)return null;
     const status=response.status===200?JSON.parse(response.bytes).status:'pending';
     return {status:['sent','conflict','duplicate','offline'].includes(status)?status:'pending'}
@@ -245,7 +262,7 @@ async function operatorAction(req,res,call,shift,s){
   if(req.url==='/sale'&&req.headers['content-type']===json){
     const entry=JSON.parse(await read(req,4096));
     if(!shift.permitted(s))return reject(res,422,'Телефон не подтверждён для этой смены.');
-    const result=await shift.submit(entry);
+    const result=await shift.submit(entry,s);
     return result?reply(res,200,result):reject(res,422,'Смена закрыта или чек недействителен.')
   }
   if(req.url!=='/scan'||req.headers['content-type']!=='image/jpeg')return reject(res);
@@ -256,7 +273,7 @@ async function operatorAction(req,res,call,shift,s){
   if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
   const {coins,profile,marks,note,level,ms,objects,range,calibrationError,rectified,rectifiedSize,mat}=JSON.parse(out.bytes);
   return reply(res,200,{coins,profile,marks,note,level,ms,objects,range,calibrationError,
-    ...(rectified?{rectified,rectifiedSize,mat}:{})})
+    ...(mat?{mat}:{}),...(rectified?{rectified,rectifiedSize}:{})})
 }
 // Small rolling window, shared across all clients and all attempts in this process.
 export function pinWindow(){
@@ -270,7 +287,8 @@ export function pinWindow(){
 }
 export const formatPin=n=>String(n).padStart(4,'0');
 export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
-  const host=net.address+':'+phonePort;
+  if(net.dnsName&&!tls)throw Error('Для доменного имени нужен HTTPS.');
+  const host=(net.dnsName||net.address)+':'+phonePort;
   const origin=(tls?'https://':'http://')+host;
   const sessions=new Map();
   const code=formatPin(randomInt(10000));
@@ -287,6 +305,7 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
   const server=service(async(req,res)=>{
     const peer=req.socket.remoteAddress,now=clock();
     if(!isIPv4(peer)||(!privateIP(peer)&&!net.internal)||((number(peer)^number(net.address))&number(net.netmask))!==0||
+       (net.dnsName&&req.socket.servername!==net.dnsName)||
        req.headers.host!==host||req.headers.origin&&req.headers.origin!==origin)return reject(res);
     res.setHeader('Permissions-Policy','camera='+(tls?'(self)':'()')+', microphone=(), geolocation=()');
     prune();
@@ -442,7 +461,7 @@ export async function start(net,tls=null){
     const listen=async(s,address,port)=>{
       servers.push(s);s.listen(port,address);await once(s,'listening');
     };
-    const shift=net?shiftGate(call,!!tls):null;
+    const shift=net?shiftGate(call,!!tls,net.invite):null;
     await listen(desktop(call,close,shift),local,port);
     console.log('Касса  http://127.0.0.1:'+port+'   ·   Ctrl+C для выхода');
     if(net){

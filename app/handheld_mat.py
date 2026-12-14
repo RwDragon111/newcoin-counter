@@ -98,21 +98,30 @@ def tag_exclusion_mask(mat_id, quiet_mm=5.5):
     return mask
 
 
+@lru_cache(maxsize=4)
+def mat_region(mat_id):
+    """The rectified sheet geometry is fixed; cache only masks, never a camera image."""
+    roi = cv.bitwise_and(coin_mask(mat_id), cv.bitwise_not(tag_exclusion_mask(mat_id)))
+    distance = cv.distanceTransform(roi, cv.DIST_L2, 5)
+    roi.flags.writeable = distance.flags.writeable = False
+    return roi, distance
+
+
 def coin_polygon_px(mat_id):
     mat = MATS[mat_id]
     return [[round(x * PX_PER_MM, 1), round(y * PX_PER_MM, 1)] for x, y in mat['coinPolygonMm']]
 
 
 @lru_cache(maxsize=4)
-def _cached_detector(refine):
+def _cached_detector(refine, fast=False):
     if not hasattr(cv, 'aruco') or not hasattr(cv.aruco, 'DICT_APRILTAG_36h11'):
         raise ValueError('Установленная сборка OpenCV не поддерживает AprilTag (aruco).')
     dictionary = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_APRILTAG_36h11)
     params = cv.aruco.DetectorParameters()
     params.cornerRefinementMethod = refine
     params.adaptiveThreshWinSizeMin = 3
-    params.adaptiveThreshWinSizeMax = 53
-    params.adaptiveThreshWinSizeStep = 8
+    params.adaptiveThreshWinSizeMax = 27 if fast else 53
+    params.adaptiveThreshWinSizeStep = 12 if fast else 8
     params.minMarkerPerimeterRate = 0.008
     params.maxMarkerPerimeterRate = 3.5
     params.polygonalApproxAccuracyRate = 0.06
@@ -128,9 +137,44 @@ def _has_complete_mat(by_id, counts, allow_legacy=True):
     return False
 
 
+def _quick_tags(gray, allow_legacy):
+    """Locate just the tags on a small image, then measure all 16 corners on the original."""
+    h, w = gray.shape
+    # Use integer reductions on common 1080p and 4K camera frames. Resize only
+    # this grayscale search image; neither the colour image nor the mat is scaled.
+    divisor = max(1, (max(h, w) + 1151) // 1152)
+    if divisor > 4 or min(h, w) < 480:
+        return None
+    small = cv.resize(gray, (w // divisor, h // divisor), interpolation=cv.INTER_AREA) if divisor > 1 else gray
+    detector = _cached_detector(cv.aruco.CORNER_REFINE_NONE, fast=True)
+    corners, ids, _ = detector.detectMarkers(small)
+    if ids is None or len(ids) != 4:
+        return None
+    counts = dict.fromkeys(map(int, ids.ravel()), 1)
+    if len(counts) != 4 or not _has_complete_mat(counts, counts, allow_legacy):
+        return None
+    # Small or ambiguous tags go through the full multi-pass detector instead.
+    pts = np.array(corners, dtype=np.float32).reshape(4, 4, 2)
+    if np.min(np.linalg.norm(pts - np.roll(pts, 1, axis=1), axis=2)) < 24:
+        return None
+    # OpenCV resize maps pixel centres; use the actual x/y scales even on odd-sized frames.
+    scale = np.float32([w / small.shape[1], h / small.shape[0]])
+    initial = ((pts + .5) * scale - .5).reshape(-1, 2)
+    refined = initial.copy()
+    radius = max(5, 2 * divisor)
+    cv.cornerSubPix(gray, refined, (radius, radius), (-1, -1),
+                    (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_MAX_ITER, 25, .02))
+    if not np.all(np.isfinite(refined)) or np.max(np.abs(refined - initial)) > radius - 1:
+        return None
+    return dict(zip(counts, refined.reshape(4, 4, 2).astype(np.float64))), counts
+
+
 def _detect_tags_multiscale(gray, allow_legacy=True):
     """Detect AprilTag 36h11 markers across native, CLAHE, downscaled (close-up) and upscaled (far) passes."""
     h, w = gray.shape[:2]
+    quick = _quick_tags(gray, allow_legacy)
+    if quick is not None:
+        return quick
     det_subpix = _cached_detector(cv.aruco.CORNER_REFINE_SUBPIX)
     by_id = {}
     counts = {}
@@ -395,17 +439,16 @@ def rectify_apriltag_plane(frame, strict_wide=False):
                 'Ненадёжная геометрия поля (лист согнут, смещён стык или метки искажены). '
                 'Расправьте лист и переснимите.'
             )
-        poly_px = np.array(coin_polygon_px(mat_id), dtype=np.float64)
-        poly_src = cv.perspectiveTransform(poly_px[:, None, :], H_inv)[:, 0, :]
-        if (poly_src[:, 0].min() < -2.0 or poly_src[:, 1].min() < -2.0 or
-                poly_src[:, 0].max() > w + 1.0 or poly_src[:, 1].max() > h + 1.0):
-            raise ValueError('Рабочая зона поля частично вышла за край кадра. Снимите лист целиком.')
     else:
         if min_ppm < 0.35:
             raise ValueError('Лист слишком мелкий в кадре. Поднесите камеру чуть ближе.')
 
     poly_px = np.array(coin_polygon_px(mat_id), dtype=np.float64)
     poly_frame = cv.perspectiveTransform(poly_px[:, None, :], H_inv)[:, 0, :]
+
+    if (poly_frame[:, 0].min() < -2.0 or poly_frame[:, 1].min() < -2.0 or
+            poly_frame[:, 0].max() > w + 1.0 or poly_frame[:, 1].max() > h + 1.0):
+        raise ValueError('Рабочая зона поля частично вышла за край кадра. Снимите лист целиком.')
 
     info = dict(
         id=mat_id,
@@ -455,7 +498,7 @@ def _measure_tag_sharpness(rect_gray, mat, avg_ppm):
         lo, hi = np.percentile(patch, [10, 90])
         contrast = float(hi - lo)
         contrasts.append(contrast)
-        norm = (patch - lo) / max(1.0, contrast)
+        norm = (patch - np.float32(lo)) / np.float32(max(1.0, contrast))
         gx = cv.Sobel(norm, cv.CV_32F, 1, 0, ksize=3)
         gy = cv.Sobel(norm, cv.CV_32F, 0, 1, ksize=3)
         d1 = (gx + gy) * 0.70710678

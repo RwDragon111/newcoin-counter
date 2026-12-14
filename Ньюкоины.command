@@ -24,4 +24,5 @@ if [ ! -f "$ROOT/ready" ] || [ ! -x "$ROOT/bin/python" ]; then
   "$UV" pip install --link-mode copy --python "$ROOT/bin/python" --only-binary :all: -r requirements.txt
   touch "$ROOT/ready"
 fi
+if [ "${1:-}" = "--prepare" ]; then exit 0; fi
 exec "$ROOT/bin/python" -X utf8 counter.py "$@"

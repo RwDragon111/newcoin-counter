@@ -348,6 +348,34 @@ def test_vision_acceptance():
     assert detect(empty_fix, mode='scan', profile=prof_fix, april_tag=True)['coins'] == []
     print('Screenshot 12-coin 77 NK layout OK on both handheld and live AprilTag paths (0 tag false positives)')
 
+    # The fast grayscale locator must agree with the multi-pass baseline,
+    # including subpixel mapping for odd input dimensions. Do not mask regressions
+    # by silently falling back on ordinary, clear, full-size sheets.
+    from unittest.mock import patch
+    from handheld_mat import _quick_tags
+    double = build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide')
+    dbl = detect(decode_jpg(photograph_sheet(double, tilt_x=8)), mode='calibrate',
+                 layout='double', april_tag=True)['profile']
+    assert dbl and dbl['learned'] and len(dbl['glyphs']) == 5
+    odd = decode_jpg(photograph_sheet(sheet_77, out_size=(1999, 1499), tilt_x=10, tilt_y=-5))
+    assert _quick_tags(cv.cvtColor(odd, cv.COLOR_BGR2GRAY), True)
+    accelerated = detect(odd, profile=dbl, april_tag=True)
+    with patch('handheld_mat._quick_tags', return_value=None):
+        native = detect(odd, profile=dbl, april_tag=True)
+    assert len(accelerated['coins']) == len(native['coins']) == 12
+    for coin in native['coins']:
+        closest = min(accelerated['coins'], key=lambda c: math.hypot(c['x']-coin['x'], c['y']-coin['y']))
+        assert math.hypot(closest['x']-coin['x'], closest['y']-coin['y']) <= 2
+        assert (coin['value'], coin['side']) == (closest['value'], closest['side'])
+    try:
+        detect(odd, profile=dict(dbl, spec='stale'), april_tag=True)
+    except ValueError as err:
+        assert 'устарел' in str(err)
+    else:
+        raise AssertionError('Stale AprilTag profile accepted')
+    print('Two-row calibration, odd-size fast/native parity and stale profile rejection OK')
+
+
     # 4. Dense layout with close / near-touching coins on both sides
     dense = render_mat_canvas('Newcoins-Scan-Mat-A4-Wide.pdf')
     # Place 2 close pairs (2mm gap) + mixed A/B dense grid
@@ -737,6 +765,7 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
                 mp.wait_for_timeout(200)
                 mp.click('#actions .primary')
                 expect(mp.locator('#sum')).to_have_text('53')
+                assert mp.evaluate('result.mat.id === "a3_wide" && result.mat.polygonFramePx.length === 12')
                 assert mp.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert not (folder / 'app' / 'sent').exists()
 

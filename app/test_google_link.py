@@ -137,6 +137,8 @@ def test():
             house.select_option(number)
             assert selected()=='3-я'
         choose(1)
+        assert page.locator('#checkout > #house:last-child').is_visible()
+        assert page.locator('#checkoutStatus').is_hidden()
         assert page.locator('[data-turn="3"]').is_disabled()
         assert not page.locator('[data-turn="2"]').is_disabled()
         assert house.locator('option').count()==7 and selected()=='1-я'
@@ -162,6 +164,7 @@ def test():
                 text(page,'Сохранить ряд').click()
             text(page,'Посчитать').click()
             text(page,'Сверить').wait_for()
+            assert page.is_disabled('#settings')  # Settings must not discard an unconfirmed sale.
             if turn==1:
                 page.evaluate("()=>{counts[4]+=100;totals()}")
                 before=page.evaluate("[counts,mode,document.querySelector('#message').textContent]")

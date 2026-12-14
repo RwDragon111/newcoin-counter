@@ -59,8 +59,36 @@ function editPhoneName(body){
    finally{save.disabled=false}
  },false,body)
 }
+function deviceLookup(body){
+ const section=document.createElement('section');
+ section.innerHTML='<h3>Чей телефон?</h3><form id="deviceLookup">'+
+   '<input name="tag" aria-label="ID устройства" placeholder="ID из заметки" maxlength="16" autocomplete="off" spellcheck="false">'+
+   '<button type="submit">Найти</button></form>'+
+   '<small role="status">Введите 8 символов из строки «Устройство» в заметке ячейки.</small>';
+ const form=section.querySelector('form'),field=form.elements.tag,out=section.querySelector('small');
+ let request=0;
+ field.oninput=()=>{request++;out.textContent=''};
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   const tag=field.value.trim().toUpperCase(),current=++request;
+   if(!/^[A-HJ-NP-Z2-9]{8}$/.test(tag)){
+     out.textContent='Нужен ID из 8 символов. У старых чеков и чеков ноутбука его может не быть.';return
+   }
+   out.textContent='Поиск на этом ноутбуке…';
+   try{
+     const response=await fetch('/device-lookup',{method:'POST',headers:{'Content-Type':'application/json','X-Newcoins':'owner'},body:JSON.stringify({tag})});
+     if(!response.ok)throw Error();
+     const {name}=await response.json();
+     if(current===request)out.textContent=name===null?'Такого ID на этом ноутбуке нет. Проверьте заметку чека.':
+       tag+' · '+(name||'Телефон без имени')+' (имя при подтверждении)'
+   }catch{if(current===request)out.textContent='Не удалось проверить ID на ноутбуке. Повторите поиск.'}
+ };
+ body.prepend(section)
+}
+
 async function ownerControls(body){
  if(operator){editPhoneName(body);return}
+ deviceLookup(body);
  try{
    const flags=await (await fetch('/ping')).json();
    if(!flags.operators||!body.isConnected||!modal.open||!$('#markers'))return;
@@ -77,6 +105,17 @@ async function ownerControls(body){
        const pin=document.createElement('strong');
        pin.id='pairingCode';pin.textContent='Код телефона · '+data.code;group.prepend(pin);
        if(!data.secure){info.textContent='Режим фото без записи в таблицу.';return}
+       if(data.invite){
+         const link=document.createElement('p');
+         link.textContent=data.invite.url;link.style.overflowWrap='anywhere';
+         if(data.invite.qr){
+           const img=document.createElement('img');
+           img.src='data:image/png;base64,'+data.invite.qr;
+           img.width=176;img.height=176;img.alt='QR для входа с телефона по Wi-Fi';
+           link.prepend(img,document.createElement('br'))
+         }
+         pin.after(link)
+       }
        info.textContent=data.open?'Смена «'+data.title+'». Сверьте номер на экране телефона перед допуском.':
          desk?'Разрешить подтверждённым телефонам запись в «'+desk.title+'» после их подтверждения?':
           'Смена закрыта. Для доступа телефонов выберите Google Таблицу и лист.';
@@ -84,13 +123,17 @@ async function ownerControls(body){
        else if(desk)action('Открыть смену для телефонов',()=>update('open'),false,group);
        if(data.open||data.devices.length){
          action('Обновить телефоны',()=>update('status'),false,group);
-         for(const {label,name,allowed} of data.devices){
+         for(const {label,name,allowed,tag} of data.devices){
            const title=name?name+' · '+label:label;
            if(!data.open){
              const p=document.createElement('p');p.textContent=title;group.append(p);continue
            }
            action((allowed?'Отозвать ':'Подтвердить ')+title,
-             ()=>update(allowed?'revoke':'allow',label,data.shift),false,group)
+             ()=>update(allowed?'revoke':'allow',label,data.shift),false,group);
+           if(tag){
+             const badge=document.createElement('small');
+             badge.textContent='ID устройства · '+tag;group.append(badge)
+           }
          }
        }
      }catch{info.textContent='Проверьте состояние смены на ноутбуке.'}
@@ -166,7 +209,7 @@ function updateDesk(){
  const existing=house&&read('log',[]).find(r=>r.event===desk.event&&String(r.house)===house&&r.turn===prefs.turn);
  sale=house&&!existing&&desk.turns.includes(prefs.turn)?{event:desk.event,house,turn:prefs.turn}:null;
  $('#checkoutStatus').textContent=existing?'Чек уже в журнале. '+(statusText[existing.status]||statusText.pending):
-   picker.options.length===1?'Измените или сбросьте диапазон в «Мои дома».':desk.thirdError||'';
+   picker.options.length===1?'Измените или сбросьте диапазон в «Мои дома».':'';
  if(mode==='idle'&&profile&&source&&!sale){
    const scanButton=$('#actions .primary');
    if(scanButton)scanButton.disabled=true

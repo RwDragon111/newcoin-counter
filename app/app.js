@@ -27,11 +27,13 @@ const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='
 const sameScale=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&((a[0]===b[0]&&a[1]===b[1])||(a[0]===b[1]&&a[1]===b[0]));
 const layout=$('#layout');
 function guide(){
+  if(layout.value==='double')return 'Сверху светлые, снизу тёмные. В каждом ряду слева направо 1, 2, 5, 10, 20 с зазорами.'+
+    (aprilTag&&source!=='demo'?' Оставьте видимыми все 4 метки AprilTag.':'');
   const sideText=layout.value==='dark'?'тёмной стороной вверх':'лицевой (светлой) стороной вверх';
   if(aprilTag&&source!=='demo')return 'Положите 1, 2, 5, 10, 20 '+sideText+' слева направо с зазорами на поле AprilTag (видны все 4 метки).';
   return 'Положите 1, 2, 5, 10, 20 '+sideText+' слева направо с зазорами.'
 }
-layout.onchange=()=>notice(guide());
+layout.onchange=()=>{render();notice(guide())};
 const isCam=()=>source.startsWith('cam:');
 const useApril=()=>aprilTag&&source!=='demo'&&(isCam()||source==='photo');
 const key=()=>useApril()?APRIL_PROFILE_KEY:'profile:'+cameraSlot();
@@ -240,7 +242,7 @@ function render(){
 
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=onDemand?(isCam()?'Обновить кадр':'Снять для наведения'):stream?'Выключить':'Включить камеру';
-  $('#profile').textContent=profile?(useApril()?'Поле AprilTag':hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):(aprilTag&&source!=='demo'?'AprilTag · нет калибровки':'Нет калибровки');
+  $('#profile').textContent=profile?(useApril()?'Поле AprilTag':hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · оборот настроен':''):(aprilTag&&source!=='demo'?'AprilTag · нет калибровки':'Нет калибровки');
   $('.calibration').hidden=mode!=='idle'||source==='demo';
   $('#rowMode').hidden=!!editing;
   $('#calibrate').hidden=!source||!profile;
@@ -248,21 +250,21 @@ function render(){
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
     action('Повторить',ready);
-    if(result.profile)action('Сохранить ряд',saveProfile,true)
+    if(result.profile)action(layout.value==='double'?'Сохранить оба ряда':'Сохранить ряд',saveProfile,true)
   }else if(mode==='review'){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
     action(sending?'Отправка…':'Следующий чек',ready,true).disabled=sending
   }else if(!source)action('Начать с камеры',openCamera,true);
   else {
-    action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
+    action(profile?'Посчитать':layout.value==='double'?'Снять два ряда':'Снять ряд',()=>scan(!profile),true)
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
   totals();updateDesk();
   choose.title=fieldError()||'Укажите четыре угла по периметру';
   choose.disabled=!!fieldError();
   if(editing||operator&&['setup','review'].includes(mode))$('#camera').disabled=$('#photo').disabled=true;
-  if(operator&&['setup','review'].includes(mode))$('#settings').disabled=true;
+  if(['setup','review'].includes(mode))$('#settings').disabled=true;
   if(live)describeCamera()
 }
 function ready(){
@@ -455,6 +457,7 @@ async function loadPicture(file,kind){
   state(kind==='demo'?'Учебное фото':'Фото');ready()
 }
 async function example(n){
+  layout.value='light';
   selectSale(null);
   await loadPicture(await (await fetch('/example/'+n)).blob(),'demo');
   if(n===8)profile=null;
@@ -517,14 +520,14 @@ async function scan(setup,empty=false){
     const capturedRaw=geometry?.raw,capturedSlot=key();
     const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',setup?.92:operator?.86:.92)),5000,'Кадр не готов. Повторите снимок.');
     if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
-    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks(),...(useApril()?{april_tag:true}:{}),...(setup?{layout:layout.value}:{})};
+    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&layout.value==='double'?null:profile,markers:hasMarks(),...(useApril()?{april_tag:true}:{}),...(setup?{layout:layout.value}:{})};
     const request=async()=>{
       // Capture immediately, but respect the 250 ms interval on the operator socket.
       const wait=nextUploadAt-performance.now();
       if(operator&&wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
       if(snapshot&&(document.hidden||controller.signal.aborted))throw Error('Съёмка отменена.');
+      if(operator)nextUploadAt=performance.now()+275;
       const response=await fetch(operator?'/scan':'/detect',{signal:controller.signal,method:'POST',headers:{'X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},body:data});
-      if(operator)nextUploadAt=performance.now()+260;
       const info=await response.json();
       if(!response.ok)throw Error(info.error);
       return info
@@ -538,7 +541,8 @@ async function scan(setup,empty=false){
     live=false;if(operator&&stream)video.pause();video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
     state(setup?'Сверка ряда':source==='demo'?'Учебный чек':'Проверка кадра');
     if(setup){
-      notice(result.calibrationError||(layout.value==='dark'?'Сверьте пять подписей чёрной (тёмной) стороны слева направо.':'Сверьте пять подписей светлой (лицевой) стороны слева направо.'),!!result.calibrationError)
+      notice(result.calibrationError||(layout.value==='double'?'Сверьте оба ряда 1, 2, 5, 10, 20. Светлые сверху, тёмные снизу.':
+        layout.value==='dark'?'Сверьте пять подписей чёрной (тёмной) стороны слева направо.':'Сверьте пять подписей светлой (лицевой) стороны слева направо.'),!!result.calibrationError)
     }else{
       counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
       const issues=result.coins.filter(c=>!c.value);
@@ -559,7 +563,7 @@ async function scan(setup,empty=false){
 async function saveProfile(){
   if(!result?.profile||result.calibrationError||busy)return;
   const next={...result.profile};
-  const savedSide=layout.value;
+  const savedSide=layout.value, firstDark=savedSide==='dark'&&!profile;
   if(operator&&isCam()&&!useApril())next.raw=geometry?.raw||result.raw;
   if(!write(result.slot||key(),next))return;
   if(stream&&operator)readCameraProfile();
@@ -567,6 +571,7 @@ async function saveProfile(){
   if(!operator||!stream)profile=next;
   if(source==='demo')await example(2);else{
     ready();
+    if(firstDark)notice('Оборот сохранён. Теперь положите монеты светлой стороной вверх и нажмите «Настроить».');
     if(savedSide==='light'&&!next.learned)notice('Светлая сторона сохранена. Для оборота выберите «Чёрная сторона» и нажмите «Настроить».');
   }
 }
@@ -635,7 +640,7 @@ $('#settings').onclick=async()=>{
   '<p><small>'+PRINT_GUIDE+' Работает в реальном времени с камеры и по фото на любом расстоянии, где видны все 4 метки. Для A3 из двух A4: 1-й лист слева, 2-й справа, склейте встык.</small></p>'+
   '<label><input id="markers" type="checkbox"> Выравнивать по четырём синим меткам</label>'+
   '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
-  '<p>Для калибровки выберите «Светлая сторона» (монеты лицевой стороной вверх) или «Чёрная сторона» (тёмной стороной вверх) и нажмите «Настроить».</p>');
+  '<p>Снимите светлую и чёрную стороны по очереди или выберите «Два ряда». В верхнем ряду положите светлые монеты, в нижнем тёмные. Порядок в каждом: 1, 2, 5, 10, 20.</p>');
   const devices=$('#devices'),marks=$('#markers'),april=$('#aprilTag');
   marks.checked=marked;april.checked=aprilTag;
   april.onchange=()=>{if(april.checked)marks.checked=false};

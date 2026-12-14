@@ -2,6 +2,7 @@
 import base64
 from collections import OrderedDict
 from math import sqrt, pi
+from functools import lru_cache
 import threading
 import zlib
 
@@ -62,7 +63,8 @@ def _extract_face(gray, cx, cy, d, contour):
     bg = cv.morphologyEx(patch, cv.MORPH_CLOSE, _GLYPH_CLOSE)
     diff = np.maximum(0.0, bg.astype(np.float32) - patch.astype(np.float32))
     raw_vals = diff[_GLYPH_PAD:-_GLYPH_PAD, _GLYPH_PAD:-_GLYPH_PAD][imask]
-    if float(np.percentile(raw_vals, 96) - np.percentile(raw_vals, 40)) < 10.0:
+    raw40, raw96 = np.percentile(raw_vals, [40, 96])
+    if float(raw96 - raw40) < 10.0:
         return None
     rel = diff / (bg.astype(np.float32) + 28.0)
     inner = rel[_GLYPH_PAD:-_GLYPH_PAD, _GLYPH_PAD:-_GLYPH_PAD]
@@ -103,6 +105,15 @@ def _shift_view(padded, dx, dy):
     return padded[y:y + _GLYPH_SIZE, x:x + _GLYPH_SIZE]
 
 
+def _glyph_vectors(views):
+    """Normalize a batch of shifted templates; skip only the same zero-energy views."""
+    vectors = np.ascontiguousarray(np.asarray(views)[:, _GLYPH_DISK], dtype=np.float32)
+    vectors -= vectors.mean(axis=1, keepdims=True)
+    norms = np.sqrt(np.einsum('ij,ij->i', vectors, vectors))
+    valid = np.flatnonzero(norms > 1e-6)
+    return vectors[valid] / norms[valid, None], valid
+
+
 def _glyph_bank(glyphs):
     if not isinstance(glyphs, dict):
         return None
@@ -124,22 +135,18 @@ def _glyph_bank(glyphs):
             tpl = _decode_glyph(token)
         except Exception:
             continue
-        vecs, meta = [], []
+        views, meta = [], []
         for ang in range(0, 360, 10):
             M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), ang, 1.0)
             rot = cv.warpAffine(tpl, M, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
             padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
             for dx, dy in _GLYPH_SHIFTS:
-                s = _shift_view(padded, dx, dy)
-                vec = s[_GLYPH_DISK].astype(np.float32)
-                vec = vec - vec.mean()
-                n = float(np.linalg.norm(vec))
-                if n > 1e-6:
-                    vecs.append(vec / n)
-                    meta.append((ang, dx, dy))
-        if vecs:
-            mats.append(np.asarray(vecs, np.float32))
-            slices.append((v, offset, offset + len(vecs), meta, tpl))
+                views.append(_shift_view(padded, dx, dy))
+                meta.append((ang, dx, dy))
+        vecs, valid = _glyph_vectors(views)
+        if len(vecs):
+            mats.append(vecs)
+            slices.append((v, offset, offset + len(vecs), [meta[i] for i in valid], tpl))
             offset += len(vecs)
     bank = (np.vstack(mats), slices, {s[0] for s in slices}) if len(slices) >= 2 else None
     with _GLYPH_LOCK:
@@ -149,8 +156,12 @@ def _glyph_bank(glyphs):
     return bank
 
 
-def _refine_glyph(tpl, qnorm, base_ang, bdx, bdy):
-    best = (-1.0, base_ang, bdx, bdy, None)
+# Only cache calibration-derived views. The bounded caches (~18 MB total)
+# never hold a camera patch or a recognition result, even for the same pose.
+@lru_cache(maxsize=96)
+def _rotation_candidates(tpl_bytes, base_ang, bdx, bdy):
+    tpl = np.frombuffer(tpl_bytes, np.float32).reshape(_GLYPH_SIZE, _GLYPH_SIZE)
+    views, shifts = [], []
     for da in (-4, 0, 4):
         ang = (base_ang + da) % 360
         M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), ang, 1.0)
@@ -158,26 +169,44 @@ def _refine_glyph(tpl, qnorm, base_ang, bdx, bdy):
         padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
         for dx in range(max(-2, bdx - 1), min(2, bdx + 1) + 1):
             for dy in range(max(-2, bdy - 1), min(2, bdy + 1) + 1):
-                s = _shift_view(padded, dx, dy)
-                vec = s[_GLYPH_DISK].astype(np.float32)
-                vec = vec - vec.mean()
-                n = float(np.linalg.norm(vec))
-                if n > 1e-6:
-                    corr = float(np.dot(vec, qnorm) / n)
-                    if corr > best[0]:
-                        best = (corr, ang, dx, dy, s.copy())
+                views.append(_shift_view(padded, dx, dy))
+                shifts.append((ang, dx, dy))
+    vectors, valid = _glyph_vectors(views)
+    return vectors, valid, views, shifts
+
+
+@lru_cache(maxsize=256)
+def _scaled_template(tpl_bytes, angle, scale):
+    tpl = np.frombuffer(tpl_bytes, np.float32).reshape(_GLYPH_SIZE, _GLYPH_SIZE)
+    matrix = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), angle, scale)
+    rot = cv.warpAffine(tpl, matrix, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
+    return cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
+
+
+@lru_cache(maxsize=512)
+def _scale_candidate(tpl_bytes, angle, scale, dx, dy):
+    view = _shift_view(_scaled_template(tpl_bytes, angle, scale), dx, dy)
+    vec = view[_GLYPH_DISK]
+    vec -= vec.mean()
+    norm = float(np.linalg.norm(vec))
+    return (view, vec, norm)
+
+
+def _refine_glyph(tpl, qnorm, base_ang, bdx, bdy):
+    key = tpl.tobytes()
+    vectors, valid, views, shifts = _rotation_candidates(key, base_ang, bdx, bdy)
+    if not len(valid):
+        return (-1.0, base_ang, bdx, bdy, np.zeros_like(tpl))
+    scores = np.einsum('ij,j->i', vectors, qnorm)
+    winner = int(scores.argmax())
+    i = valid[winner]
+    best = (float(scores[winner]), *shifts[i], views[i])
     # Refine modest radial contour scale variance (+-8%) around the locked orientation.
     best_ang = best[1]
     for sc in (0.92, 1.09):
-        M = cv.getRotationMatrix2D((_GLYPH_CENTER, _GLYPH_CENTER), best_ang, sc)
-        rot = cv.warpAffine(tpl, M, (_GLYPH_SIZE, _GLYPH_SIZE), flags=cv.INTER_LINEAR, borderValue=0.0)
-        padded = cv.copyMakeBorder(rot, 2, 2, 2, 2, cv.BORDER_CONSTANT, value=0.0)
         for dx in (best[2], 0) if best[2] else (0,):
             for dy in (best[3], 0) if best[3] else (0,):
-                s = _shift_view(padded, dx, dy)
-                vec = s[_GLYPH_DISK].astype(np.float32)
-                vec = vec - vec.mean()
-                n = float(np.linalg.norm(vec))
+                s, vec, n = _scale_candidate(key, best_ang, sc, dx, dy)
                 if n > 1e-6:
                     corr = float(np.dot(vec, qnorm) / n)
                     if corr > best[0]:
@@ -215,7 +244,8 @@ def _match_glyphs(coins, glyphs):
     if not targets:
         return
     Q = np.asarray(qnorms, np.float32)
-    C = mat_all @ Q.T
+    # Avoid starting a second BLAS thread pool for a small matrix on every scan.
+    C = cv.gemm(mat_all, Q, 1, None, 0, flags=cv.GEMM_2_T)
     for col, (c, query) in enumerate(targets):
         qnorm = Q[col]
         scores_vec = C[:, col]
@@ -329,6 +359,7 @@ def masks(frame, trace=None, suppress_seam=False):
     white=base<33 and level>=95
     if white:
         light=cv.bitwise_or(warm,bright if level<171 else cv.bitwise_and(bright,gt(warmth,base+8)))
+        reduced=None
         if level>=170 and base<18 and min(g.shape)>=8:
             # Pale wood on white paper. Use local background chroma as well
             # as an absolute floor to reject neutral grey shadows.
@@ -341,10 +372,13 @@ def masks(frame, trace=None, suppress_seam=False):
             light=cv.bitwise_or(light,pale)
         if suppress_seam and min(g.shape)>=16:
             # Keep the 50% chroma edge on distant/upscaled AprilTag frames so JPEG halos do not inflate small coins.
-            w_red=cv.resize(warmth,None,fx=.125,fy=.125,interpolation=cv.INTER_AREA)
-            w_peak=cv.resize(cv.dilate(w_red,np.ones((7,7),np.uint8)),(g.shape[1],g.shape[0]))
-            w_mid=np.maximum(base+10.0,base+(w_peak.astype(np.float32)-base)*.45)
-            light=cv.bitwise_and(light,(warmth.astype(np.float32)>w_mid).astype(np.uint8)*255)
+            if reduced is None:
+                reduced=cv.resize(warmth,None,fx=.125,fy=.125,interpolation=cv.INTER_AREA)
+            w_peak=cv.resize(cv.dilate(reduced,np.ones((7,7),np.uint8)),(g.shape[1],g.shape[0]))
+            # A uint8 peak has just 256 possible thresholds. For integer warmth,
+            # comparison with floor(threshold) is exact and avoids two full float images.
+            lut=np.maximum(base+10.0,base+(np.arange(256,dtype=np.float32)-base)*.45).astype(np.uint8)
+            light=cv.bitwise_and(light,cv.compare(warmth,cv.LUT(w_peak,lut),cv.CMP_GT))
         # Edge evidence breaks shadows bridging adjacent pale tokens.
         chroma_edges=cv.Canny(warmth,38,92)
         kill=cv.bitwise_and(chroma_edges,lt(warmth,base+24))
@@ -471,33 +505,33 @@ def segment(frame,minimum,profile,trace=None,roi=None,suppress_seam=False):
             ambiguous=detail.get('reject') in ('too many peaks','overlap','insufficient independent boundaries')
             output.extend(pieces or [(c,'compound' if ambiguous else '',None)])
         yield side,output
-def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None,need_faces=False,roi_mask=None,suppress_seam=False,exclude_mask=None,keep_rect_xy=False):
+def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None,need_faces=False,roi_mask=None,suppress_seam=False,exclude_mask=None,keep_rect_xy=False,mat_region=None):
     h, w = frame.shape[:2]
     raw_field = frame
     result = []
     roi=None
     dist_in=None
-    zone_mask=None
-    if roi_mask is not None:
-        zone_mask=roi_mask.copy()
-        roi=roi_mask.copy()
-    if polygon is not None:
-        poly_roi=cv.fillConvexPoly(np.zeros((h,w),np.uint8),polygon,255)
-        roi=poly_roi if roi is None else cv.bitwise_and(roi,poly_roi)
-    if exclude_mask is not None:
-        keep=cv.bitwise_not(exclude_mask)
-        roi=keep if roi is None else cv.bitwise_and(roi,keep)
-        if zone_mask is not None:
-            zone_mask=cv.bitwise_and(zone_mask,keep)
-    if zone_mask is not None:
-        dist_in=cv.distanceTransform(zone_mask,cv.DIST_L2,5)
+    if mat_region is not None:
+        roi,dist_in=mat_region
+    else:
+        roi=roi_mask
+        if exclude_mask is not None:
+            keep=cv.bitwise_not(exclude_mask)
+            roi=keep if roi is None else cv.bitwise_and(roi,keep)
+        if roi_mask is not None:
+            dist_in=cv.distanceTransform(roi,cv.DIST_L2,5)
+        if polygon is not None:
+            poly_roi=cv.fillConvexPoly(np.zeros((h,w),np.uint8),polygon,255)
+            roi=poly_roi if roi is None else cv.bitwise_and(roi,poly_roi)
     if roi is not None:
-        frame=frame.copy()
         # Outside colours must not set the exposure or chroma of the field.
         sample=frame[::5,::5][roi[::5,::5]>0]
         if not sample.size:
             raise ValueError('Поле слишком мало.')
-        frame[roi==0]=np.median(sample,axis=0)
+        background=tuple(map(int,np.median(sample,axis=0)))
+        frame=np.empty_like(raw_field)
+        cv.rectangle(frame,(0,0),(w-1,h-1),background,-1)
+        cv.copyTo(raw_field,roi,frame)
     for side, contours in segment(frame,minimum,profile,trace,roi,suppress_seam=suppress_seam):
         for contour,partial,inscribed in contours:
             def skip(reason):
@@ -860,6 +894,7 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     roi_mask = None
     exclude_mask = None
     wide_mat_id = None
+    cached_region = None
     expected_scale = None
     scale_error = None
     scale_tol = .085
@@ -868,9 +903,10 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     if use_april:
         if markers:
             raise ValueError('Выключите выравнивание по синим меткам при использовании AprilTag.')
-        from handheld_mat import rectify_apriltag_plane, PROFILE_VERSION, SPEC_VERSION, PX_PER_MM
+        from handheld_mat import rectify_apriltag_plane, mat_region, PROFILE_VERSION, SPEC_VERSION, PX_PER_MM
         field, h_inv, mat_info, roi_mask, exclude_mask = rectify_apriltag_plane(frame, strict_wide=bool(handheld_mat and not april_tag))
         wide_mat_id = mat_info['id']
+        cached_region = mat_region(wide_mat_id)
         inv = h_inv if april_tag else None
         marks = None
         expected_scale = PX_PER_MM
@@ -879,6 +915,7 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
         scale_error = 'Проверьте масштаб печати 100 % (контрольная риска должна быть 50 мм).'
         if profile:
             if (profile.get('kind') not in ('apriltag', 'handheld-mat') or profile.get('v') != PROFILE_VERSION or
+                    profile.get('spec') != SPEC_VERSION or
                     abs(float(profile.get('pxPerMm', 0)) - PX_PER_MM) > 1e-6 or
                     len(profile.get('sizes') or []) != 5 or len(profile.get('back') or []) != 5):
                 raise ValueError('Профиль калибровки AprilTag устарел. Снимите калибровочный ряд заново.')
@@ -921,7 +958,7 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     need_faces = mode == 'calibrate' or bool(profile and profile.get('glyphs'))
     coins = measure(field, inv, max(16, minimum), profile, trace, polygon, need_faces=need_faces,
                     roi_mask=roi_mask, suppress_seam=(use_april or wide_mat_id in ('a3_wide', 'a3_std')),
-                    exclude_mask=exclude_mask, keep_rect_xy=True)
+                    exclude_mask=exclude_mask, keep_rect_xy=True, mat_region=cached_region)
     if mode=='empty':
         for c in coins:
             c.pop('_face', None)

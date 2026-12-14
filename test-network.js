@@ -41,7 +41,7 @@ test('pairing, origin, expiry, isolation and bounded uploads',async t=>{
   const jpg=Buffer.from([255,216,255,0]);
   assert.equal((await post('/row',jpg)).status,401);
   assert.equal((await post('/row',jpg,a,'null')).status,403);
-  for(const path of ['/google','/ledger','/stop','/detect','/phone','/connected','/account.js','/oauth.local.json','/ping']){
+  for(const path of ['/google','/ledger','/device-register','/device-lookup','/stop','/detect','/phone','/connected','/account.js','/oauth.local.json','/ping']){
     assert.equal((await fetch(url+path)).status,403);
     assert.equal((await post(path,jpg,a)).status,403);
   }
