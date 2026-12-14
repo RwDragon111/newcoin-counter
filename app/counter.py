@@ -49,7 +49,18 @@ ASSETS['/camera.js']=('camera.js','text/javascript')
 ASSETS['/field.js']=('field.js','text/javascript')
 ASSETS['/favicon.svg']=('favicon.svg','image/svg+xml')
 ASSETS['/account.js']=('account.js','text/javascript; charset=utf-8')
+if (ROOT / 'mat_spec.json').exists():
+    ASSETS['/mat-spec.json']=('mat_spec.json','application/json; charset=utf-8')
+PDF_TEMPLATES = (
+    'Newcoins-Scan-Mat-A4-Wide.pdf',
+    'Newcoins-Scan-Mat-A3-Wide.pdf',
+    'Newcoins-A3-Wide-Print-on-2xA4.pdf',
+)
 CACHE = {key: ((ROOT / file).read_bytes(), mime) for key,(file,mime) in ASSETS.items()}
+for pdf_name in PDF_TEMPLATES:
+    pdf_path = ROOT / 'mats' / pdf_name
+    if pdf_path.exists():
+        CACHE['/mats/' + pdf_name] = (pdf_path.read_bytes(), 'application/pdf')
 
 
 from demo import images
@@ -73,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, body, mime='application/json', status=200):
+    def reply(self, body, mime='application/json', status=200, headers=None):
         data = body if isinstance(body,bytes) else json.dumps(body,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header('Content-Type',mime)
@@ -81,6 +92,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        if headers:
+            for k, v in headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -102,7 +116,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'app':f'newcoins-{PORT}','version':5})
         if path not in CACHE:
             return self.send_error(404)
-        self.reply(*CACHE[path])
+        extra = {'Content-Disposition': f'attachment; filename="{path.rsplit("/", 1)[-1]}"'} if path.startswith('/mats/') else None
+        self.reply(*CACHE[path], headers=extra)
 
     def do_POST(self):
         paths = ('/detect','/ledger','/stop','/google') + (('/phone',) if INNER else ())

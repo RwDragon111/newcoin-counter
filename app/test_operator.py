@@ -99,12 +99,16 @@ def setup(folder):
     # Copy only source assets, never local configuration, credentials or databases.
     (folder/'app').mkdir()
     for item in (ROOT/'app').iterdir():
-        if item.suffix in ('.js','.html','.css','.py','.svg'):
+        if item.suffix in ('.js','.html','.css','.py','.svg') or item.name=='mat_spec.json':
             data=item.read_text('utf8')
             if item.name=='counter.py':
                 data=data.replace('ledger=Ledger({}) if VERIFY else Ledger()', 'ledger=Ledger({})')
                 data=data.replace('connection=setup(URL,ledger,VERIFY)',FAKE+'\nconnection=setup(URL,ledger,True)')
             (folder/'app'/item.name).write_text(data,encoding='utf8')
+    if (ROOT/'app'/'mats').is_dir():
+        (folder/'app'/'mats').mkdir()
+        for pdf in (ROOT/'app'/'mats').glob('*.pdf'):
+            (folder/'app'/'mats'/pdf.name).write_bytes(pdf.read_bytes())
     (folder/'package.json').write_bytes((ROOT/'package.json').read_bytes())
     script=(ROOT/'server.js').read_text('utf8').replace('17839','18439').replace('17841','18441')
     (folder/'server.js').write_text(script,encoding='utf8')

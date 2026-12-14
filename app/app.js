@@ -10,6 +10,19 @@ function write(key,value){
 const blank=()=>[0,0,0,0,0], sum=a=>a.reduce((s,n,i)=>s+n*values[i],0);
 let counts=blank(), original=blank(), stream, frame, blob, result, profile, source='', mode='idle', busy=false;
 let edits=[], selected=read('device',''), marked=read('markers',false), needCheck=false, live=false;
+let handheldMat=read('handheldMat',false), handheldCalibrating=false, handheldPendingSetup=false;
+const HANDHELD_PROFILE_KEY='profile:handheld-mat:v1';
+const HANDHELD_SPEC='handheld-wide-v1';
+const HANDHELD_PX_PER_MM=4;
+const DEFAULT_MAT_TEMPLATES=[
+  {filename:'Newcoins-Scan-Mat-A4-Wide.pdf',title:'Поле A4 Wide (1 лист A4)',note:'Один лист A4, альбомная ориентация, метки ID 8–11.'},
+  {filename:'Newcoins-Scan-Mat-A3-Wide.pdf',title:'Поле A3 Wide (1 лист A3)',note:'Один лист A3, альбомная ориентация, метки ID 12–15.'},
+  {filename:'Newcoins-A3-Wide-Print-on-2xA4.pdf',title:'Поле A3 Wide на 2 листах A4',note:'Два вертикальных листа A4: 1-й слева, 2-й справа, склейте встык без нахлёста. Те же метки ID 12–15 и масштаб A3.'}
+];
+const PRINT_GUIDE='Печатайте на матовой белой бумаге в масштабе 100 %, без подгонки. Контрольная риска должна быть ровно 50 мм.';
+const validHandheldProfile=p=>!!(p&&p.v===1&&p.kind==='handheld-mat'&&p.spec===HANDHELD_SPEC&&
+  Number(p.pxPerMm)===HANDHELD_PX_PER_MM&&Array.isArray(p.sizes)&&p.sizes.length===5&&Array.isArray(p.back)&&p.back.length===5);
+const readHandheldProfile=()=>{const p=read(HANDHELD_PROFILE_KEY);return validHandheldProfile(p)?p:null};
 let preset=operator?read('cameraPreset',read('reduced',false)?'720':'1080'):'1080';
 let diagnostics=false,meter,geometry=null,requestCamera,shotRequest;
 let onDemand=operator&&read('onDemand',false);
@@ -19,13 +32,17 @@ const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='
 const sameScale=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&((a[0]===b[0]&&a[1]===b[1])||(a[0]===b[1]&&a[1]===b[0]));
 const layout=$('#layout');
 function guide(){
+  if(handheldMat){
+    return layout.value==='double'?'Сверху светлые, снизу тёмные на поле A4 или A3 Wide. В каждом ряду 1, 2, 5, 10, 20 с зазорами. Все четыре метки AprilTag должны быть видны.':
+      'Положите светлые 1, 2, 5, 10, 20 слева направо с зазорами на поле A4 или A3 Wide (все четыре метки видны).'+(profile?' Для оборота переверните весь ряд и снимите калибровочный кадр.':'')
+  }
   return layout.value==='double'?'Сверху светлые, снизу тёмные. В каждом ряду слева направо 1, 2, 5, 10, 20. Оставьте зазоры.':
     'Положите светлые 1, 2, 5, 10, 20 слева направо с зазорами.'+(profile?' Для оборота переверните весь ряд и нажмите «Настроить».':'')
 }
 layout.onchange=()=>notice(guide());
-const key=()=> 'profile:'+cameraSlot();
-const isCam=()=>source.startsWith('cam:');
-const hasMarks=()=>isCam()&&marked;
+const key=()=>handheldMat?HANDHELD_PROFILE_KEY:'profile:'+cameraSlot();
+const isCam=()=>!handheldMat&&source.startsWith('cam:');
+const hasMarks=()=>!handheldMat&&isCam()&&marked;
 const logKey=()=>source==='demo'?'demo-log':'log';
 const historyRows=()=>read(logKey(),[]);
 const state=t=>{$('#state').textContent=t;$('#dot').classList.toggle('on',!!stream)};
@@ -60,8 +77,18 @@ function totals(){
 $('#account').onclick=accounts;
 configureDesk();
 const zoneKey=()=> (hasMarks()?'area:plate:':'area:')+cameraSlot();
-const zone=()=>isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null;
+const zone=()=>handheldMat?null:(isCam()||source==='photo'?read(zoneKey(),[0,0,0,0]):null);
 function outline(offsets=editing?.draft??zone()){
+  if(handheldMat){
+    if(frame&&result?.mat?.polygonPx){
+      if(operator)stage.style.aspectRatio=frame.width+'/'+frame.height;
+      showMatZone($('#field'),frame.width,frame.height,result.mat.polygonPx,!!result?.coins?.some(edgeCoin));
+    }else{
+      if(operator&&!frame)stage.style.aspectRatio='';
+      $('#field').style.display='none';
+    }
+    return
+  }
   const [w,h]=live?videoSize():[frame?.width,frame?.height];
   const marks=result?.marks||(hasMarks()?profile?.marks:null);
   const activeZone=offsets?.v===2?validQuad(offsets.points):Array.isArray(offsets)&&offsets.some(Boolean);
@@ -92,6 +119,7 @@ const controls=['Слева','Сверху','Справа','Снизу'].map((na
   return pair
 });
 function fieldError(){
+  if(handheldMat)return 'В режиме «Скан с руки» рабочее поле задаётся метками AprilTag на листе.';
   if(mode!=='idle'||busy||sending)return 'Вернитесь к новому кадру, чтобы выбрать поле.';
   if(!zone())return 'Включите камеру или откройте фото для выбора поля.';
   if(hasMarks()&&!profile?.marks)return 'Сначала снимите и сохраните ряд с четырьмя метками.';
@@ -216,17 +244,99 @@ function placeActions(){
   ground.hidden=!!editing
 }
 compactDesk.addEventListener('change',placeActions);
-$('#calibrate').onclick=()=>scan(true);
+const emptyTitle=$('#empty h1').textContent, emptyBody=$('#empty p').innerHTML;
+function setHandheldMat(next){
+  next=!!next;
+  if(busy||sending||editing||mode!=='idle')return;
+  if(next===handheldMat)return;
+  stop();
+  handheldMat=next;
+  handheldCalibrating=false;
+  write('handheldMat',handheldMat);
+  if(handheldMat){
+    source='handheld';
+    profile=readHandheldProfile();
+  }else{
+    source='';
+    profile=null;
+  }
+  ready()
+}
+$('#handheldMode').onclick=()=>setHandheldMat(!handheldMat);
+async function openTemplates(){
+  let templates=DEFAULT_MAT_TEMPLATES, printGuide=PRINT_GUIDE;
+  try{
+    const res=await fetch('/mat-spec.json');
+    if(res.ok){
+      const spec=await res.json();
+      if(Array.isArray(spec.templates)&&spec.templates.length)templates=spec.templates;
+      if(spec.printGuide)printGuide=spec.printGuide;
+    }
+  }catch{}
+  const body=dialog('Шаблоны поля AprilTag Wide','');
+  const guideEl=document.createElement('p');
+  guideEl.textContent=printGuide;
+  body.append(guideEl);
+  const list=document.createElement('div');
+  list.className='tplList';
+  for(const t of templates){
+    const row=document.createElement('div');row.className='tplItem';
+    const info=document.createElement('div');
+    const title=document.createElement('strong');title.textContent=t.title;
+    const note=document.createElement('small');note.textContent=t.note;
+    info.append(title,note);
+    const link=document.createElement('a');
+    link.className='tplDownload';
+    link.href='/mats/'+t.filename;
+    link.download=t.filename;
+    link.textContent='Скачать PDF';
+    row.append(info,link);
+    list.append(row);
+  }
+  body.append(list);
+}
+$('#templatesBtn').onclick=openTemplates;
+$('#calibrate').onclick=()=>{
+  if(handheldMat){
+    if(busy||sending||mode!=='idle')return;
+    handheldCalibrating=true;
+    ready();
+    notice('Выберите один или два ряда и снимите калибровочный кадр. '+guide());
+    return
+  }
+  scan(true)
+};
+function triggerHandheld(setup,useCamera){
+  if(busy||sending||editing)return;
+  if(!setup&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
+  handheldPendingSetup=!!setup;
+  $(useCamera?'#handheldCamera':'#handheldFile').click()
+}
 function render(){
   placeActions();
   outline();
 
+  document.body.classList.toggle('handheld-mat',handheldMat);
+  $('#handheldMode').textContent=handheldMat?'Закреплённая камера':'Скан с руки';
+  $('#handheldMode').setAttribute('aria-pressed',String(handheldMat));
+  $('#handheldMode').disabled=busy||sending||mode!=='idle'||!!editing;
+  $('#camera').hidden=handheldMat;
+  $('#photo').hidden=handheldMat;
+  $('#templatesBtn').hidden=!handheldMat;
+  $('#templatesBtn').disabled=busy||sending;
+  $('#chooseField').hidden=handheldMat;
+  $('#empty h1').textContent=handheldMat?'Скан с руки · AprilTag Wide':emptyTitle;
+  $('#empty p').innerHTML=handheldMat?'Разложите монеты на печатном поле A4 или A3 Wide<br>в один слой и сделайте один снимок.':emptyBody;
+  $('#demo').hidden=operator||handheldMat;
+
   const a=$('#actions');a.replaceChildren();
   $('#camera').textContent=onDemand?(isCam()?'Обновить кадр':'Снять для наведения'):stream?'Выключить':'Включить камеру';
-  $('#profile').textContent=profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки';
+  $('#profile').textContent=handheldMat
+    ?(profile?'Скан с руки · '+(profile.learned?'обе стороны':'светлая сторона'):'Скан с руки · нет калибровки')
+    :(profile?(hasMarks()?'Поле по меткам':'Калибровка сохранена')+(profile.learned?' · обе стороны':''):'Нет калибровки');
   $('.calibration').hidden=mode!=='idle'||source==='demo';
   $('#rowMode').hidden=!!editing;
-  $('#calibrate').hidden=!source||!profile;
+  $('#calibrate').hidden=!source||!profile||(handheldMat&&handheldCalibrating);
   $('#calibrate').disabled=layout.disabled=busy||sending;
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
@@ -236,12 +346,28 @@ function render(){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
     action(sending?'Отправка…':'Следующий чек',ready,true).disabled=sending
+  }else if(handheldMat){
+    if(!profile||handheldCalibrating){
+      if(handheldCalibrating)action('Отмена',()=>{handheldCalibrating=false;ready()});
+      action('Выбрать фото',()=>triggerHandheld(true,false));
+      action('Снять ряд',()=>triggerHandheld(true,true),true);
+    }else{
+      action('Выбрать фото',()=>triggerHandheld(false,false));
+      action('Снять и распознать',()=>triggerHandheld(false,true),true);
+    }
   }else if(!source)action('Начать с камеры',openCamera,true);
   else {
     action(profile?'Посчитать':'Снять ряд',()=>scan(!profile),true)
   }
   for(const id of ['photo','camera','settings','log','demo'])$('#'+id).disabled=busy||sending;
   totals();updateDesk();
+  if(handheldMat&&mode==='idle'&&!busy&&!sending){
+    if(handheldCalibrating){
+      for(const b of $('#actions').querySelectorAll('button'))b.disabled=false;
+    }else if(profile&&desk&&!sale){
+      for(const b of $('#actions').querySelectorAll('button'))b.disabled=true;
+    }
+  }
   choose.title=fieldError()||'Укажите четыре угла по периметру';
   choose.disabled=!!fieldError();
   if(editing||operator&&['setup','review'].includes(mode))$('#camera').disabled=$('#photo').disabled=true;
@@ -251,6 +377,17 @@ function render(){
 function ready(){
   if(mode==='done'&&source==='photo'&&desk)stop();
   result=null;counts=blank();edits=[];needCheck=false;mode='idle';$('#timer').textContent='';
+  if(handheldMat){
+    if(frame){frame.width=frame.height=0;frame=null}
+    canvas.width=canvas.height=0;blob=null;
+    source='handheld';
+    if(!profile)profile=readHandheldProfile();
+    live=false;video.hidden=true;canvas.hidden=true;$('#empty').hidden=false;
+    state('Скан с руки · AprilTag Wide');
+    notice(!profile||handheldCalibrating?guide():'Разложите монеты в один слой внутри рамки A4 или A3 Wide и нажмите «Снять и распознать».');
+    render();
+    return
+  }
   if(suspended){resumeIfNeeded();return}
   live=!!stream;video.hidden=!live;canvas.hidden=live||!frame;$('#empty').hidden=live||!!frame;
   if(!live&&frame){draw();if(onDemand&&isCam())state('Стоп-кадр · при подсчёте снимем новый')}
@@ -444,6 +581,108 @@ $('#file').onchange=async e=>{
   const file=e.target.files[0];e.target.value='';
   if(file)try{await loadPicture(file,'photo')}catch{notice('Не удалось открыть файл. Используйте JPG или PNG.',true)}
 };
+async function decodeOrientedImage(file){
+  if(typeof createImageBitmap==='function'){
+    try{return await createImageBitmap(file)}catch{}
+  }
+  const img=new Image(),url=URL.createObjectURL(file);
+  try{img.src=url;await img.decode();return img}
+  finally{URL.revokeObjectURL(url)}
+}
+async function loadRectified(dataUrl,size){
+  const img=new Image();
+  img.src=dataUrl;
+  await img.decode();
+  const w=size?.[0]||img.naturalWidth, h=size?.[1]||img.naturalHeight;
+  const c=document.createElement('canvas');
+  c.width=w;c.height=h;
+  c.getContext('2d').drawImage(img,0,0,w,h);
+  return c
+}
+async function scanHandheldFile(file,setup){
+  if(busy||sending||editing)return;
+  if(!setup&&desk&&!sale){notice('Выберите дом без чека для этой инкассации.',true);return}
+  if(file.size>25000000){notice('Выберите фото до 25 МБ.',true);return}
+  const controller=new AbortController();
+  const start=performance.now();
+  busy=true;result=null;counts=blank();edits=[];needCheck=false;mode='idle';
+  render();
+  state('Распознаём поле…');
+  notice('Ищем метки AprilTag и выравниваем снимок…');
+  try{
+    const pic=await decodeOrientedImage(file);
+    let data;
+    try{
+      const pw=pic.naturalWidth||pic.width, ph=pic.naturalHeight||pic.height;
+      if(!pw||!ph)throw Error('Не удалось открыть снимок. Используйте JPG или PNG.');
+      const k=Math.min(1,2400/Math.max(pw,ph));
+      const tmp=document.createElement('canvas');
+      tmp.width=Math.round(pw*k);tmp.height=Math.round(ph*k);
+      tmp.getContext('2d').drawImage(pic,0,0,tmp.width,tmp.height);
+      data=await deadline(new Promise(resolve=>tmp.toBlob(resolve,'image/jpeg',.90)),6000,'Кадр не готов. Повторите снимок.');
+      if(data&&data.size>7500000)data=await deadline(new Promise(resolve=>tmp.toBlob(resolve,'image/jpeg',.82)),6000,'Кадр не готов.');
+      tmp.width=tmp.height=0;
+    }finally{pic.close?.()}
+    if(!data||data.size>7900000)throw Error('Снимок слишком большой. Повторите съёмку или выберите меньший JPEG.');
+    const options={
+      zone:null,
+      mode:setup?'calibrate':'scan',
+      profile:setup&&(layout.value==='double'||!profile)?null:profile,
+      markers:false,
+      handheld_mat:true,
+      ...(setup?{layout:layout.value}:{})
+    };
+    const request=async()=>{
+      const wait=nextUploadAt-performance.now();
+      if(operator&&wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+      const response=await fetch(operator?'/scan':'/detect',{
+        signal:controller.signal,
+        method:'POST',
+        headers:{'Content-Type':'image/jpeg','X-Options':JSON.stringify(options),...(operator?operatorHeaders:{})},
+        body:data
+      });
+      if(operator)nextUploadAt=performance.now()+260;
+      const info=await response.json();
+      if(!response.ok)throw Error(info.error||'Не удалось распознать поле. Переснимите.');
+      return info
+    };
+    const info=await deadline(request(),18000,'Нет ответа кассы за 18 секунд. Проверьте Wi-Fi и повторите снимок.');
+    if(!info.rectified)throw Error('Касса не вернула выровненный кадр. Обновите страницу и повторите снимок.');
+    frame=await loadRectified(info.rectified,info.rectifiedSize);
+    result=info;
+    live=false;video.hidden=true;canvas.hidden=false;$('#empty').hidden=true;
+    mode=setup?'setup':'review';
+    outline();draw();
+    const matLabel=info.mat?.label||'AprilTag Wide';
+    state((setup?'Сверка ряда · ':'Проверка кадра · ')+matLabel);
+    if(setup){
+      notice(result.calibrationError||(layout.value==='double'?'Сверьте обе строки 1, 2, 5, 10, 20. Светлые сверху, тёмные снизу.':
+        result.profile?.learned?'Сверьте все пять подписей оборота.':'Сверьте пять подписей слева направо.'),!!result.calibrationError)
+    }else{
+      counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
+      const issues=result.coins.filter(c=>!c.value);
+      const edge=issues.some(edgeCoin);
+      const reverse=!profile.learned&&result.coins.some(c=>c.side==='B');
+      needCheck=!!(issues.length||result.note||reverse||!sum(counts));
+      notice((issues.length?'Проверьте «?» ('+issues.length+'). '+(edge?'Сдвиньте монеты от края внутрь рамки':issues[0].digitHint?'По гравировке похоже на '+issues[0].digitHint+' НК':issues[0].shape||issues[0].uncertain||'')+'. ':'')+
+        (result.note||(reverse?'Оборот без отдельной калибровки. Сверьте тёмные монеты.':!sum(counts)?'Нет распознанных монет.':issues.length?'':'Сверьте метки и нажмите «Подтвердить». Исправления доступны по клику или кнопками − и +.')),needCheck)
+    }
+    result.latency=Math.round(performance.now()-start);
+    $('#timer').textContent=result.latency+' мс'
+  }catch(e){
+    if(frame){frame.width=frame.height=0;frame=null}
+    canvas.width=canvas.height=0;result=null;counts=blank();mode='idle';
+    canvas.hidden=true;$('#empty').hidden=false;
+    state('Скан с руки · повторите снимок');
+    notice(e instanceof TypeError?'Проверьте, что окно запуска открыто.':(e.message||'Не удалось обработать снимок. Переснимите.'),true)
+  }finally{controller.abort();busy=false;render()}
+}
+for(const inputId of ['handheldCamera','handheldFile']){
+  $('#'+inputId).onchange=async e=>{
+    const file=e.target.files[0];e.target.value='';
+    if(file)await scanHandheldFile(file,handheldPendingSetup||!profile||handheldCalibrating);
+  };
+}
 function draw(){
   if(canvas.width!==frame.width)canvas.width=frame.width;
   if(canvas.height!==frame.height)canvas.height=frame.height;
@@ -538,6 +777,13 @@ async function scan(setup,empty=false){
 async function saveProfile(){
   if(!result?.profile||result.calibrationError||busy)return;
   const next={...result.profile};
+  if(handheldMat){
+    if(!write(HANDHELD_PROFILE_KEY,next))return;
+    profile=next;handheldCalibrating=false;layout.value='single';
+    ready();
+    notice('Калибровка «Скана с руки» сохранена. Можно снимать монеты на A4 и A3 Wide без повторной настройки.');
+    return
+  }
   if(operator&&isCam())next.raw=geometry?.raw||result.raw;
   if(!write(result.slot||key(),next))return;
   if(stream&&operator)readCameraProfile();
@@ -592,7 +838,7 @@ function record(){
     notice('Такой чек уже есть в журнале.',true);return
   }
   const entry={date:new Date().toISOString(),counts,original,edits,total:sum(counts),
-    source:isCam()?'Камера':source==='demo'?'Пример':'Фото',ms:result.latency,manual:needCheck,
+    source:handheldMat?'Скан с руки':isCam()?'Камера':source==='demo'?'Пример':'Фото',ms:result.latency,manual:needCheck,
     doubts:result.coins.filter(c=>!c.value).length};
   if(sale&&source!=='demo')Object.assign(entry,sale,{id:crypto.randomUUID(),status:'pending'});
   if(!write(logKey(),[entry,...historyRows()]))return;
@@ -600,11 +846,19 @@ function record(){
 }
 $('#settings').onclick=async()=>{
   const body=dialog('Настройка','<p>Камера сверху, матовый белый лист и ровный свет. Для нового фона размер монет настраивать заново не нужно.</p>'+
+  '<label><input id="handheldMatOpt" type="checkbox"> Скан с руки (печатное поле AprilTag Wide, без видеопотока)</label>'+
+  '<div class="tplLinks">'+
+    '<a href="/mats/Newcoins-Scan-Mat-A4-Wide.pdf" download>A4 Wide PDF</a>'+
+    '<a href="/mats/Newcoins-Scan-Mat-A3-Wide.pdf" download>A3 Wide PDF</a>'+
+    '<a href="/mats/Newcoins-A3-Wide-Print-on-2xA4.pdf" download>A3 из 2×A4 PDF</a>'+
+  '</div>'+
+  '<p><small>'+PRINT_GUIDE+' Для A3 из двух A4: 1-й лист слева, 2-й справа, склейте встык без нахлёста.</small></p>'+
   '<label>Камера<select id="devices"><option value="">По умолчанию</option></select></label>'+
   '<label><input id="markers" type="checkbox"> Выравнивать по четырём синим меткам</label>'+
   '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
   '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
-  const devices=$('#devices'),marks=$('#markers');marks.checked=marked;
+  const devices=$('#devices'),marks=$('#markers'),hm=$('#handheldMatOpt');marks.checked=marked;hm.checked=handheldMat;
+  if(mode!=='idle')hm.disabled=true;
   if(operator&&mode==='idle'){
     const row=document.createElement('label');
     row.innerHTML='Параметры видео<select id="preset"><option value="native">Без ограничений</option><option value="auto">Авто</option><option value="wide">Широкий 4:3</option><option value="720">720p</option><option value="1080">1080p</option></select>';
@@ -622,6 +876,7 @@ $('#settings').onclick=async()=>{
   }
   if(live||onDemand&&isCam())action('Проверить пустое поле',()=>{modal.close();scan(false,true)},false,body);
   action('Применить',()=>{
+    const nextHandheld=hm.checked;
     const next=$('#preset')?.value??preset;
     const fresh=$('#onDemand')?.checked??onDemand;
     const changed=selected!==devices.value||marked!==marks.checked||next!==preset||fresh!==onDemand;
@@ -629,12 +884,14 @@ $('#settings').onclick=async()=>{
     cameraChoice=cameraAlias(devices);
     if(next!==preset){if(!write('cameraPreset',next))return;preset=next}
     selected=devices.value;marked=marks.checked;write('device',selected);write('markers',marked);
-    const restart=changed&&isCam();
+    const restart=changed&&isCam()&&!nextHandheld;
     if(restart)stop();
     if($('#diagnostics')&&diagnostics!==$('#diagnostics').checked){
       diagnostics=$('#diagnostics').checked;updateMeter()
     }else if(diagnostics&&changed)updateMeter();
-    modal.close();if(restart)openCamera();else render()
+    modal.close();
+    if(nextHandheld!==handheldMat){setHandheldMat(nextHandheld);return}
+    if(restart)openCamera();else render()
   },true,body);
   ownerControls(body);
   if(!operator&&!busy&&mode==='idle')action('Завершить работу',async()=>{
@@ -646,8 +903,13 @@ $('#settings').onclick=async()=>{
       notice('Касса остановлена. Можно закрыть вкладку.');
     }catch{notice('Проверьте окно запуска.',true)}
   },false,body);
-  if(source)action('Новый ряд',()=>{modal.close();profile=null;ready()},false,body);
-  if(!operator)action('Учебный пример',()=>{modal.close();example(8)},false,body);
+  if(source)action('Новый ряд',()=>{
+    modal.close();
+    if(handheldMat){profile=null;handheldCalibrating=false;write(HANDHELD_PROFILE_KEY,null)}
+    else profile=null;
+    ready()
+  },false,body);
+  if(!operator&&!handheldMat)action('Учебный пример',()=>{modal.close();example(8)},false,body);
   if(operator){
     const apply=body.querySelector('button.primary');
     if(apply)apply.disabled=true;
@@ -686,7 +948,7 @@ document.addEventListener('keydown',e=>{
   }
   if(sending||e.target.closest('#checkout,input,select')||e.target.id==='sum'||e.repeat||busy||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'&&mode!=='idle'){ready();return}
-  if(e.code==='Space'&&source&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}
+  if(e.code==='Space'&&source&&!handheldMat&&!e.target.matches('button:focus-visible')){e.preventDefault();if(mode==='idle')scan(!profile);else if(mode==='done')ready()}
   if(e.key==='Enter'&&mode!=='idle'&&!e.target.matches('button:focus-visible')){
     e.preventDefault();if(mode==='setup')saveProfile();else if(mode==='review')commit();else ready()
   }
@@ -696,6 +958,7 @@ if(operator){
   $('#privacy').textContent=devicePrivacy;
   document.body.classList.add('operator')
 }
+if(handheldMat){source='handheld';profile=readHandheldProfile()}
 ready();
 restoreDesk();
 

@@ -185,3 +185,14 @@ main:has(.viewer > #ground) aside{min-height:0;align-self:start}
   .viewer:has(> #ground) #empty p{margin:4px 0}
   #empty h1{font-size:18px}
 }
+#handheldMode{border:1px solid #ced1d2;padding:4px 10px;font-size:12px;line-height:1.2;color:var(--ink);background:#fff}
+#handheldMode[aria-pressed=true]{background:#282e39;color:#fff;border-color:#282e39}
+.handheld-mat .calibration{justify-content:flex-start}
+.handheld-mat #rowMode{margin-left:0}
+.tplList{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.tplItem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#faf9f6}
+.tplItem small{display:block;margin-top:2px}
+.tplDownload{display:inline-flex;align-items:center;justify-content:center;padding:8px 12px;border-radius:8px;background:#282e39;color:#fff;text-decoration:none;font-size:13px;font-weight:600;white-space:nowrap}
+.tplDownload:hover{background:#414857}
+.tplLinks{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.tplLinks a{font-size:13px;font-weight:600}

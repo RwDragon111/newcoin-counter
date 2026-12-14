@@ -9,6 +9,7 @@ __pycache__/
 *.zip
 *.json
 !app/sheets.example.json
+!app/mat_spec.json
 *.key
 *.pem
 *.p12

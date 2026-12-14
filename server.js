@@ -35,16 +35,22 @@ export function selectLAN(address, networks){
   return match;
 }
 
-const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.json':'application/json; charset=utf-8','.pdf':'application/pdf'};
+const matTemplates=['Newcoins-Scan-Mat-A4-Wide.pdf','Newcoins-Scan-Mat-A3-Wide.pdf','Newcoins-A3-Wide-Print-on-2xA4.pdf'];
 const files=new Map(['phone.html','phone.css','phone.js','favicon.svg','field.js'].map(name=>[
   name==='phone.html'?'/':'/'+name,[readFileSync(join(root,'app',name)),mime[name.slice(name.lastIndexOf('.'))]]
 ]));
+for(const name of matTemplates){
+  const p=join(root,'app','mats',name);
+  if(existsSync(p))files.set('/mats/'+name,[readFileSync(p),mime['.pdf']]);
+}
 const json='application/json';
-function reply(res,status,obj,type=json){
+function reply(res,status,obj,type=json,extra=null){
   if(res.destroyed)return;
   res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
     'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin',
-    'Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+    'Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    ...(extra||{})});
   res.end(Buffer.isBuffer(obj)?obj:JSON.stringify(obj));
 }
 const reject=(res,status=403,error='Доступ закрыт.')=>reply(res,status,{error});
@@ -71,7 +77,7 @@ function service(fn,tls=null){
 
 export function desktop(call,close,shift=null){
   const host=local+':'+port;
-  const pages=new Set(['/','/app.js','/camera.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger']);
+  const pages=new Set(['/','/app.js','/camera.js','/account.js','/style.css','/field.js','/plate','/favicon.svg','/example/8','/example/2','/ping','/connected','/ledger','/mat-spec.json',...matTemplates.map(n=>'/mats/'+n)]);
   const limits=new Map([['/detect',12000000],['/ledger',8191],['/google',511]]);
   return service(async(req,res)=>{
     if(req.headers.host!==host)return reject(res);
@@ -99,7 +105,8 @@ export function desktop(call,close,shift=null){
     if(shift&&path==='/google'&&JSON.parse(body).op!=='status')shift.close();
     const result=await call(path,body,headers);
     if(path==='/ping'&&shift)return reply(res,200,{...JSON.parse(result.bytes),operators:true});
-    reply(res,result.status,result.bytes,result.type);
+    const extra=path.startsWith('/mats/')&&result.status===200?{'Content-Disposition':'attachment; filename="'+path.slice(6)+'"'}:null;
+    reply(res,result.status,result.bytes,result.type,extra);
   });
 }
 
@@ -171,17 +178,29 @@ function validArea(zone){
   return (turns.every(n=>n>=10)||turns.every(n=>n<=-10))&&Math.abs(turns[0]+turns[2])>=200
 }
 function operatorOptions(header){
-  const {mode,profile,zone,markers,layout}=JSON.parse(header);
+  const {mode,profile,zone,markers,layout,handheld_mat}=JSON.parse(header);
   if(layout!==undefined&&(mode!=='calibrate'||!['single','double'].includes(layout)))throw RangeError();
-  if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean'||
-     !validArea(zone)||(!profile&&mode==='scan'))throw RangeError();
-  if(zone.v===2&&Object.keys(zone).length!==2)throw RangeError();
-  if(!profile)return {mode,markers,zone,layout,profile:null};
-  const {resolution,sizes,back,marks,learned,glyphs}=profile;
+  if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean')throw RangeError();
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
   const validGlyphs=g=>g===undefined||g===null||(typeof g==='object'&&!Array.isArray(g)&&
     Object.keys(g).length<=5&&Object.entries(g).every(([k,v])=>['1','2','5','10','20'].includes(k)&&
       typeof v==='string'&&v.length>=16&&v.length<=2048&&/^[A-Za-z0-9+/]+={0,2}$/.test(v)));
+  if(handheld_mat===true){
+    if(markers||zone!==null||(!profile&&mode==='scan'))throw RangeError();
+    if(!profile)return {mode,markers:false,zone:null,layout,handheld_mat:true,profile:null};
+    const {v,kind,spec,pxPerMm,sizes,back,learned,glyphs,mat}=profile;
+    if(v!==1||kind!=='handheld-mat'||spec!=='handheld-wide-v1'||!Number.isFinite(pxPerMm)||pxPerMm<1||pxPerMm>20||
+       !vector(sizes,5,1,4096)||!vector(back,5,1,4096)||!validGlyphs(glyphs)||
+       (mat!==undefined&&mat!==null&&!['a4_wide','a3_wide'].includes(mat)))
+      throw RangeError();
+    return {mode,markers:false,zone:null,layout,handheld_mat:true,
+      profile:{v,kind,spec,pxPerMm,sizes,back,learned:!!learned,...(mat?{mat}:{}),...(glyphs?{glyphs}:{})}}
+  }
+  if(handheld_mat!==undefined&&handheld_mat!==false)throw RangeError();
+  if(!validArea(zone)||(!profile&&mode==='scan'))throw RangeError();
+  if(zone.v===2&&Object.keys(zone).length!==2)throw RangeError();
+  if(!profile)return {mode,markers,zone,layout,profile:null};
+  const {resolution,sizes,back,marks,learned,glyphs}=profile;
   if(!vector(resolution,2,100,8192)||!vector(sizes,5,1,4096)||!vector(back,5,1,4096)||
      (markers?(!Array.isArray(marks)||marks.length!==4||!marks.every(m=>vector(m,2,0,8192))):marks!==null)||
      !validGlyphs(glyphs))
@@ -192,12 +211,19 @@ function operatorOptions(header){
 const operatorFiles=new Map(['index.html','style.css','account.js','app.js','camera.js','bench.html','field.js','favicon.svg','plate.html','join.html','join.js','phone.css'].map(name=>[
   '/'+name,[readFileSync(join(root,'app',name)),mime[name.slice(name.lastIndexOf('.'))]]
 ]));
+if(existsSync(join(root,'app','mat_spec.json')))
+  operatorFiles.set('/mat-spec.json',[readFileSync(join(root,'app','mat_spec.json')),mime['.json']]);
+for(const name of matTemplates){
+  const p=join(root,'app','mats',name);
+  if(existsSync(p))operatorFiles.set('/mats/'+name,[readFileSync(p),mime['.pdf']]);
+}
 function operatorPage(res,path,session){
   if(path==='/')path=session?'/index.html':'/join.html';
   if(path==='/plate')path='/plate.html';
   if(!session&&!['/join.html','/phone.css','/join.js','/favicon.svg'].includes(path))return reject(res,401);
   if(!operatorFiles.has(path))return reject(res,404);
-  return reply(res,200,...operatorFiles.get(path))
+  const extra=path.startsWith('/mats/')?{'Content-Disposition':'attachment; filename="'+path.slice(6)+'"'}:null;
+  return reply(res,200,...operatorFiles.get(path),extra)
 }
 function phoneName(value){
   if(typeof value!=='string'||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))return '';
@@ -227,8 +253,9 @@ async function operatorAction(req,res,call,shift,s){
   if(body[0]!==255||body[1]!==216||body[2]!==255)return reject(res,422,'Нужен JPEG.');
   const out=await call('/detect',body,{'Content-Type':'image/jpeg','X-Options':JSON.stringify({...opts,handheld:true})});
   if(out.status!==200)return reject(res,422,JSON.parse(out.bytes).error||'Повторите снимок.');
-  const {coins,profile,marks,note,level,ms,objects,range,calibrationError}=JSON.parse(out.bytes);
-  return reply(res,200,{coins,profile,marks,note,level,ms,objects,range,calibrationError})
+  const {coins,profile,marks,note,level,ms,objects,range,calibrationError,rectified,rectifiedSize,mat}=JSON.parse(out.bytes);
+  return reply(res,200,{coins,profile,marks,note,level,ms,objects,range,calibrationError,
+    ...(rectified?{rectified,rectifiedSize,mat}:{})})
 }
 // Small rolling window, shared across all clients and all attempts in this process.
 export function pinWindow(){

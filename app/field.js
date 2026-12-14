@@ -70,6 +70,15 @@ function showField(svg,w,h,marks,zone,warning=false){
   svg.lastElementChild.setAttribute('d',edge);
   svg.lastElementChild.setAttribute('stroke',warning?'#ff8c50':'#8edfff');
 }
+function showMatZone(svg,w,h,polygon,warning=false){
+  if(!w||!h||!Array.isArray(polygon)||polygon.length<4){svg.style.display='none';return}
+  svg.style.display='block';
+  svg.setAttribute('viewBox','0 0 '+w+' '+h);
+  const edge='M'+polygon.map(p=>p.join(' ')).join('L')+'Z';
+  svg.firstElementChild.setAttribute('d','M0 0H'+w+'V'+h+'H0Z '+edge);
+  svg.lastElementChild.setAttribute('d',edge);
+  svg.lastElementChild.setAttribute('stroke',warning?'#ff8c50':'#8edfff');
+}
 function edgeCoin(c){
   return c.shape==='Край кадра'||c.shape==='У границы поля'
 }

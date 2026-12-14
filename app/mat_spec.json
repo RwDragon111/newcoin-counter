@@ -1,0 +1,95 @@
+{
+  "version": "handheld-wide-v1",
+  "profileVersion": 1,
+  "tagFamily": "tag36h11",
+  "pxPerMm": 4,
+  "legacyTagIds": [0, 1, 2, 3, 4, 5, 6, 7],
+  "controlBarMm": 50,
+  "printGuide": "Печатайте на матовой белой бумаге в масштабе 100 %, без подгонки. Контрольная риска должна быть ровно 50 мм.",
+  "mats": {
+    "a4_wide": {
+      "id": "a4_wide",
+      "label": "A4 Wide",
+      "widthMm": 297,
+      "heightMm": 210,
+      "tagSizeMm": 24,
+      "tagOrder": ["tl", "tr", "br", "bl"],
+      "tags": [
+        {"id": 8, "corner": "tl", "xMm": 12, "yMm": 12},
+        {"id": 9, "corner": "tr", "xMm": 261, "yMm": 12},
+        {"id": 10, "corner": "br", "xMm": 261, "yMm": 174},
+        {"id": 11, "corner": "bl", "xMm": 12, "yMm": 174}
+      ],
+      "coinRectsMm": [
+        [12, 43, 285, 167],
+        [43, 12, 254, 195]
+      ],
+      "coinPolygonMm": [
+        [43, 12],
+        [254, 12],
+        [254, 43],
+        [285, 43],
+        [285, 167],
+        [254, 167],
+        [254, 195],
+        [43, 195],
+        [43, 167],
+        [12, 167],
+        [12, 43],
+        [43, 43]
+      ]
+    },
+    "a3_wide": {
+      "id": "a3_wide",
+      "label": "A3 Wide",
+      "widthMm": 420,
+      "heightMm": 297,
+      "tagSizeMm": 32,
+      "tagOrder": ["tl", "tr", "br", "bl"],
+      "tags": [
+        {"id": 12, "corner": "tl", "xMm": 12, "yMm": 12},
+        {"id": 13, "corner": "tr", "xMm": 376, "yMm": 12},
+        {"id": 14, "corner": "br", "xMm": 376, "yMm": 253},
+        {"id": 15, "corner": "bl", "xMm": 12, "yMm": 253}
+      ],
+      "coinRectsMm": [
+        [12, 51, 408, 246],
+        [51, 12, 369, 282]
+      ],
+      "coinPolygonMm": [
+        [51, 12],
+        [369, 12],
+        [369, 51],
+        [408, 51],
+        [408, 246],
+        [369, 246],
+        [369, 282],
+        [51, 282],
+        [51, 246],
+        [12, 246],
+        [12, 51],
+        [51, 51]
+      ]
+    }
+  },
+  "templates": [
+    {
+      "filename": "Newcoins-Scan-Mat-A4-Wide.pdf",
+      "title": "Поле A4 Wide (1 лист A4)",
+      "matId": "a4_wide",
+      "note": "Один лист A4, альбомная ориентация, метки ID 8–11."
+    },
+    {
+      "filename": "Newcoins-Scan-Mat-A3-Wide.pdf",
+      "title": "Поле A3 Wide (1 лист A3)",
+      "matId": "a3_wide",
+      "note": "Один лист A3, альбомная ориентация, метки ID 12–15."
+    },
+    {
+      "filename": "Newcoins-A3-Wide-Print-on-2xA4.pdf",
+      "title": "Поле A3 Wide на 2 листах A4",
+      "matId": "a3_wide",
+      "note": "Два вертикальных листа A4: 1-й слева, 2-й справа, склейте встык без нахлёста. Те же метки ID 12–15 и масштаб A3."
+    }
+  ]
+}
