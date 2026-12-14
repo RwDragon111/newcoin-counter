@@ -4,13 +4,13 @@
 <header><div class="logo"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><path fill="#f65b2f" d="M12 1h16l11 11v16L28 39H12L1 28V12Z"/><path stroke="white" stroke-width="4" d="M13 10v20m14-20v20M12 20h16"/></svg>Ньюкоины</div><button id="account">Просто посчитать ▾</button><button id="sheetButton" hidden aria-label="Сменить таблицу или лист"></button><div class="spacer"></div><button id="settings">Настройка</button><button id="log">Журнал <span id="badge">0</span></button></header>
 <main>
 <section class="viewer">
-<div class="tools"><span id="dot"></span><span id="state">Камера выключена</span><span class="spacer"></span><button id="templatesBtn" hidden>Шаблоны PDF</button><button id="photo">Из файла</button><input hidden type="file" id="file" accept="image/*"><input hidden type="file" id="handheldCamera" accept="image/*" capture="environment"><input hidden type="file" id="handheldFile" accept="image/*"><button id="camera">Включить камеру</button></div>
+<div class="tools"><span id="dot"></span><span id="state">Камера выключена</span><span class="spacer"></span><button id="photo">Из файла</button><input hidden type="file" id="file" accept="image/*"><button id="camera">Включить камеру</button></div>
 <div id="stage">
 <video hidden muted autoplay playsinline></video><canvas hidden></canvas><svg id="field" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><path fill="#0b142b" fill-opacity=".34" fill-rule="evenodd"/><g id="anchor"></g><path fill="none" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>
 <div id="empty"><svg viewBox="0 0 420 142" aria-hidden="true"><path d="M2 31V2H31M389 2H418V31M418 111V140H389M31 140H2V111" stroke="#abb2c0" stroke-width="2" fill="none"/><g id="art"></g></svg>
 <h1>Пять монет для старта</h1><p>Закрепите камеру над столом и выложите<br>ряд от 1 до 20 цифрами вверх.</p><button id="demo">Попробовать на фото</button></div>
 </div>
-<div class="foot"><span id="profile">Нет калибровки</span><button id="handheldMode" aria-pressed="false">Скан с руки</button><span class="spacer"></span><span id="timer"></span></div>
+<div class="foot"><span id="profile">Нет калибровки</span><span class="spacer"></span><span id="timer"></span></div>
 <div class="calibration">
   <button id="chooseField" aria-controls="zoneEditor" aria-expanded="false">Калибровка поля</button>
   <div id="rowMode">

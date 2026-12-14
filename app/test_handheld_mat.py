@@ -313,12 +313,40 @@ def test_vision_acceptance():
         assert sum(1 for c in out['coins'] if c.get('digitCheck') == 'match') >= 3, (label, out['coins'])
     print(f'Cross-format invariance OK across {len(poses)} poses (A4, A3, A3 2xA4 seam, EXIF, rotations, tilts, distances)')
 
-    # 3. Empty 2xA4 seam must produce ZERO false coins (seam widths 2, 5, 9 px)
+    # 3. Empty sheets (A4 Wide, A3 Wide, and 2xA4 seam widths 2/5/9 px) must produce ZERO coins and ZERO '?'
+    for empty_pdf in ('Newcoins-Scan-Mat-A4-Wide.pdf', 'Newcoins-Scan-Mat-A3-Wide.pdf'):
+        empty_img = decode_jpg(photograph_sheet(render_mat_canvas(empty_pdf), out_size=(2000, 1500), scale=0.82, tilt_x=10))
+        assert detect(empty_img, mode='scan', profile=prof, handheld_mat=True)['coins'] == [], empty_pdf
     for sw_px in (2, 5, 9):
         empty_seam = add_seam(render_mat_canvas('Newcoins-A3-Wide-Print-on-2xA4.pdf'), width_px=sw_px, shade=45)
         out = detect(decode_jpg(photograph_sheet(empty_seam, out_size=(2100, 1575), scale=0.82)), mode='scan', profile=prof, handheld_mat=True)
         assert out['coins'] == [], (sw_px, out['coins'])
-    print('Empty 2xA4 seam produces 0 false coins (2/5/9 px)')
+    print('Empty A4/A3/2xA4 seam sheets produce 0 coins and 0 false "?"')
+
+    # 3b. Exact 12-coin 77 NK layout from user screenshot on BOTH handheld mat AND fixed-camera/4-corner paths
+    sheet_77 = render_mat_canvas('Newcoins-Scan-Mat-A4-Wide.pdf')
+    layout_77 = [
+        (74, 58, 1, 'B'), (122, 62, 10, 'A'), (155, 65, 1, 'A'), (178, 59, 1, 'B'), (203, 62, 1, 'B'),
+        (46, 102, 1, 'A'), (76, 102, 2, 'A'), (112, 104, 5, 'A'), (156, 103, 10, 'A'), (215, 101, 20, 'A'),
+        (76, 134, 5, 'A'), (122, 148, 20, 'B'),
+    ]
+    for x, y, v, s in layout_77:
+        draw_coin_mm(sheet_77, 'a4_wide', x, y, v, side=s)
+    photo_77 = decode_jpg(photograph_sheet(sheet_77, out_size=(2000, 1500), scale=0.80, tilt_x=10, tilt_y=-5))
+    out_77_hm = detect(photo_77, mode='scan', profile=prof, handheld_mat=True)
+    assert len(out_77_hm['coins']) == 12 and sum(c['value'] for c in out_77_hm['coins'] if c['value']) == 77, out_77_hm['coins']
+    assert not any(c['value'] is None for c in out_77_hm['coins']), out_77_hm['coins']
+    # Same A4 Wide sheet scanned through live-camera AprilTag path (april_tag=True):
+    cal_a_fix = decode_jpg(photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', False, 'A'), out_size=(2000, 1500), scale=0.80, tilt_x=10, tilt_y=-5))
+    cal_b_fix = decode_jpg(photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', False, 'B'), out_size=(2000, 1500), scale=0.80, tilt_x=10, tilt_y=-5))
+    prof_fix = detect(cal_a_fix, mode='calibrate', layout='light', april_tag=True)['profile']
+    prof_fix = detect(cal_b_fix, mode='calibrate', profile=prof_fix, layout='dark', april_tag=True)['profile']
+    out_77_fix = detect(photo_77, mode='scan', profile=prof_fix, april_tag=True)
+    assert len(out_77_fix['coins']) == 12 and sum(c['value'] for c in out_77_fix['coins'] if c['value']) == 77, out_77_fix['coins']
+    assert not any(c['value'] is None for c in out_77_fix['coins']), out_77_fix['coins']
+    empty_fix = decode_jpg(photograph_sheet(render_mat_canvas('Newcoins-Scan-Mat-A4-Wide.pdf'), out_size=(2000, 1500), scale=0.80, tilt_x=10))
+    assert detect(empty_fix, mode='scan', profile=prof_fix, april_tag=True)['coins'] == []
+    print('Screenshot 12-coin 77 NK layout OK on both handheld and live AprilTag paths (0 tag false positives)')
 
     # 4. Dense layout with close / near-touching coins on both sides
     dense = render_mat_canvas('Newcoins-Scan-Mat-A4-Wide.pdf')
@@ -438,6 +466,37 @@ def test_vision_acceptance():
     expect_fail(decode_jpg(photograph_sheet(bad_overlap, out_size=(2200, 1650), scale=0.82)), ['геометр', 'стык'], 'overlapped 2xA4 seam')
 
     print('All refusal cases OK (hidden, duplicate, mixed, old 0-7, blur, motion, mirror, tilt, bad 2xA4)')
+
+    # 8. Live-camera AprilTag mode (april_tag=True): works at any visible distance, angle, resolution,
+    #    upside-down calibration, crooked 2xA4 seam, and supports both Wide (8-15) and legacy (0-7) IDs.
+    cal_a_at = decode_jpg(photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=False, side='A'), out_size=(1280, 720), scale=0.75, rot_deg=180))
+    cal_b_at = decode_jpg(photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=False, side='B'), out_size=(720, 1280), scale=0.65, rot_deg=90))
+    p_at1 = detect(cal_a_at, mode='calibrate', layout='light', april_tag=True)['profile']
+    p_at = detect(cal_b_at, mode='calibrate', profile=p_at1, layout='dark', april_tag=True)['profile']
+    assert p_at and p_at['learned'] and p_at['kind'] == 'apriltag'
+
+    crooked_a3 = add_seam(render_mat_canvas('Newcoins-A3-Wide-Print-on-2xA4.pdf'), width_px=6, shade=55, shift_right_px=(-20, 15))
+    for x, y, v, side, ang in a3_coins:
+        draw_coin_mm(crooked_a3, 'a3_wide', x, y, v, side=side, angle_deg=ang)
+    for label, kw in [
+        ('live 4000x3000 close-up', dict(out_size=(4000, 3000), scale=0.92, rot_deg=5, tilt_x=10)),
+        ('live 1920x1080 tilted', dict(out_size=(1920, 1080), scale=0.75, rot_deg=-15, tilt_x=22)),
+        ('live 720x1280 portrait far', dict(out_size=(720, 1280), scale=0.45, rot_deg=88, tilt_y=18)),
+        ('live 1280x720 ultra-far', dict(out_size=(1280, 720), scale=0.33, rot_deg=0, tilt_x=12)),
+        ('live 50-deg desk tilt', dict(out_size=(1920, 1080), scale=0.72, rot_deg=4, tilt_x=48, tilt_y=-10)),
+    ]:
+        out_at = detect(decode_jpg(photograph_sheet(crooked_a3, **kw)), mode='scan', profile=p_at, april_tag=True)
+        got_at = sorted(c['value'] for c in out_at['coins'] if c['value'])
+        assert got_at == expected_vals and sum(got_at) == expected_sum, (label, got_at, out_at['coins'])
+
+    # Legacy A4 IDs 0-3 also work in live AprilTag mode
+    legacy_a4 = old.copy()
+    for x, y, v, side, ang in a4_coins:
+        draw_coin_mm(legacy_a4, 'a4_wide', x, y, v, side=side, angle_deg=ang)
+    out_leg = detect(decode_jpg(photograph_sheet(legacy_a4, out_size=(1920, 1080), scale=0.72, rot_deg=25)), mode='scan', profile=p_at, april_tag=True)
+    assert sorted(c['value'] for c in out_leg['coins'] if c['value']) == expected_vals
+    print('Live AprilTag multi-distance (0.33x..4000px), 50-deg tilt, crooked 2xA4 and IDs 0-15 OK')
+
     return cal_a_jpg, cal_b_jpg, photograph_sheet(a3_2xa4, out_size=(2000, 1500), scale=0.80, rot_deg=15, tilt_x=10), photograph_sheet(hid, out_size=(2000, 1500), scale=0.80)
 
 
@@ -518,57 +577,53 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
             with sync_playwright() as p:
                 browser = p.chromium.launch(channel='chrome', headless=True)
 
-                # A. Local desktop counting WITHOUT Google Sheets (isolated from old fixed profiles!)
+                # A. Local desktop counting WITHOUT Google Sheets (AprilTag checkbox + photo upload)
                 dctx = browser.new_context(viewport={'width': 1366, 'height': 800})
                 dp = dctx.new_page()
                 dp.set_default_timeout(8000)
-                dp.add_init_script("""(() => {
-                    window.__gumCalls = 0;
-                    if (navigator.mediaDevices) {
-                        navigator.mediaDevices.getUserMedia = async () => { window.__gumCalls++; throw Error('No video allowed'); };
-                    }
-                })();""")
                 dp.goto('http://127.0.0.1:18639/')
                 dp.evaluate("""() => {
                     localStorage.setItem('newcoins-v1:profile:cam:fixed', JSON.stringify({resolution:[1920,1080],sizes:[100,125,150,200,250],back:[100,125,150,200,250],marks:null,learned:true}));
                 }""")
-                dp.click('#handheldMode')
-                expect(dp.locator('#templatesBtn')).to_be_visible()
-                assert dp.locator('#handheldCamera').get_attribute('capture') == 'environment'
-                dp.click('#templatesBtn')
-                expect(dp.locator('.tplDownload')).to_have_count(3)
-                dp.click('#close')
+                dp.click('#settings')
+                expect(dp.locator('#aprilTag')).to_be_visible()
+                expect(dp.locator('.tplLinks a')).to_have_count(3)
+                dp.check('#markers')
+                dp.check('#aprilTag')
+                assert not dp.is_checked('#markers')
+                dp.click('dialog .primary')
 
-                # Calibrate light side, then dark side via handheldCamera
+                # Calibrate light side, then dark side via "Из файла" (#file)
                 dp.select_option('#layout', 'light')
-                dp.set_input_files('#handheldCamera', str(cal_light_path))
-                expect(dp.locator('#actions .primary')).to_have_text('Сохранить ряд')
-                assert dp.evaluate('canvas.width === 1188 && canvas.height === 840')
+                dp.set_input_files('#file', str(cal_light_path))
+                expect(dp.locator('#actions .primary')).to_have_text('Снять ряд')
                 dp.click('#actions .primary')
-                expect(dp.locator('#actions .primary')).to_have_text('Снять и распознать')
+                expect(dp.locator('#actions .primary')).to_have_text('Сохранить ряд')
+                dp.click('#actions .primary')
                 dp.select_option('#layout', 'dark')
+                dp.set_input_files('#file', str(cal_dark_path))
+                expect(dp.locator('#calibrate')).to_be_enabled()
                 dp.click('#calibrate')
-                dp.set_input_files('#handheldCamera', str(cal_dark_path))
                 expect(dp.locator('#actions .primary')).to_have_text('Сохранить ряд')
                 dp.click('#actions .primary')
-                expect(dp.locator('#actions .primary')).to_have_text('Снять и распознать')
                 assert dp.evaluate('profile.learned === true')
 
-                # Verify old fixed camera profile was NOT overwritten
+                # Verify old fixed camera profile was NOT overwritten and AprilTag profile persisted
                 assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:profile:cam:fixed')).sizes[0] === 100")
-                assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:profile:handheld-mat:v1')).v === 1")
+                assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:profile:apriltag:v1')).kind === 'apriltag'")
 
-                # Reload -> profile persists without recalibration!
+                # Reload -> AprilTag checkbox & profile persist without recalibration!
                 dp.reload()
-                expect(dp.locator('#actions .primary')).to_have_text('Снять и распознать')
+                assert dp.evaluate("aprilTag === true")
 
-                # Scan A3 2xA4 via "Выбрать фото" fallback (#handheldFile) -> exact sum 53 without recalibrating!
-                dp.set_input_files('#handheldFile', str(scan_path))
+                # Scan A3 2xA4 via "Из файла" -> exact sum 53 without recalibrating!
+                dp.set_input_files('#file', str(scan_path))
+                expect(dp.locator('#actions .primary')).to_have_text('Посчитать')
+                dp.click('#actions .primary')
                 expect(dp.locator('#sum')).to_have_text('53')
-                assert dp.evaluate('canvas.width === 1680 && canvas.height === 1188 && result.mat.id === "a3_wide"')
-                assert dp.evaluate('window.__gumCalls === 0')
+                assert dp.evaluate('result.mat.id === "a3_wide" && result.mat.polygonFramePx.length === 12')
 
-                # Click on the 10-NK coin on rectified canvas -> edit to 20 -> sum becomes 63!
+                # Click on the 10-NK coin on the photo canvas -> edit to 20 -> sum becomes 63!
                 coin10 = dp.evaluate("result.coins.find(c => c.value === 10)")
                 box = dp.locator('canvas').bounding_box()
                 cw, ch = dp.evaluate('[canvas.width, canvas.height]')
@@ -582,33 +637,53 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
 
                 # Confirm local receipt (no Google write!)
                 dp.click('#actions .primary')
+                if dp.locator('dialog').is_visible():
+                    dp.click('dialog .primary')
                 expect(dp.locator('#actions .primary')).to_have_text('Следующий чек')
-                assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:log'))[0].source === 'Скан с руки'")
+                assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:log'))[0].source === 'AprilTag'")
                 assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:log'))[0].total === 63")
                 assert not (folder / 'app' / 'sent').exists()
 
                 # Bad photo refusal in UI -> stays idle, shows warning, does not count
                 dp.click('#actions .primary')
-                dp.set_input_files('#handheldCamera', str(bad_path))
+                dp.set_input_files('#file', str(bad_path))
+                expect(dp.locator('#actions .primary')).to_have_text('Посчитать')
+                dp.click('#actions .primary')
                 expect(dp.locator('#message')).to_contain_text('не все метки')
                 assert dp.evaluate("mode === 'idle' && document.querySelector('#sum').textContent === '0'")
                 dctx.close()
 
-                # B. Mobile HTTPS Operator flow with Google Sheets shift approval + explicit Confirm
+                # B. Mobile HTTPS Operator flow with LIVE camera stream + AprilTag + Google Sheets emulator
                 mctx = browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True, ignore_https_errors=True)
                 mp = mctx.new_page()
                 mp.set_default_timeout(8000)
                 mp.add_init_script("""(() => {
-                    window.__gumCalls = 0;
-                    if (navigator.mediaDevices) {
-                        navigator.mediaDevices.getUserMedia = async () => { window.__gumCalls++; throw Error('No video allowed'); };
-                    }
+                    const c = document.createElement('canvas');
+                    c.width = 1920; c.height = 1080;
+                    const g = c.getContext('2d');
+                    let curImg = null;
+                    window.setCamFrame = async (b64, w, h) => {
+                        const bytes = Uint8Array.from(atob(b64), x => x.charCodeAt(0));
+                        const bmp = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}));
+                        if (w && h) { c.width = w; c.height = h; }
+                        else { c.width = bmp.width; c.height = bmp.height; }
+                        curImg = bmp;
+                        g.drawImage(bmp, 0, 0, c.width, c.height);
+                    };
+                    setInterval(() => { if (curImg) g.drawImage(curImg, 0, 0, c.width, c.height); }, 60);
+                    navigator.mediaDevices.getUserMedia = async () => {
+                        const stream = c.captureStream(30);
+                        const track = stream.getVideoTracks()[0];
+                        track.getSettings = () => ({deviceId: 'rear-1', width: c.width, height: c.height, facingMode: 'environment'});
+                        return stream;
+                    };
+                    navigator.mediaDevices.enumerateDevices = async () => [{kind: 'videoinput', deviceId: 'rear-1', label: 'Back'}];
                 })();""")
                 mp.goto('https://127.0.0.1:18641/')
                 mp.fill('#phoneName', 'Телефон с руки')
                 mp.fill('#pin', code)
                 mp.click('#join button')
-                mp.wait_for_selector('#handheldMode')
+                mp.wait_for_selector('#camera')
 
                 # Open shift & approve this phone from owner API
                 sh = owner('open', event='handheld-test', title='Тестовый лист')
@@ -628,30 +703,41 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
                 mp.get_by_text('Google Таблица', exact=True).click()
                 expect(mp.locator('#checkout')).to_be_visible()
 
-                # Switch to Handheld Mat mode, verify no video stream, no horizontal scroll
-                mp.click('#handheldMode')
+                # Enable AprilTag checkbox in Настройка, keep live camera active!
+                mp.click('#settings')
+                mp.check('#aprilTag')
+                mp.click('dialog .primary')
+
+                import base64 as _b64
+                mp.evaluate('x => setCamFrame(x)', _b64.b64encode(cal_light_jpg).decode())
+                mp.click('#camera')
+                expect(mp.locator('video')).to_be_visible()
                 assert mp.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+                # Calibrate light side, then dark side on live camera stream
                 mp.select_option('#layout', 'light')
-                mp.set_input_files('#handheldCamera', str(cal_light_path))
+                mp.click('#actions .primary')
                 expect(mp.locator('#actions .primary')).to_have_text('Сохранить ряд')
                 mp.click('#actions .primary')
+                mp.evaluate('x => setCamFrame(x)', _b64.b64encode(cal_dark_jpg).decode())
+                mp.wait_for_timeout(180)
                 mp.select_option('#layout', 'dark')
                 mp.click('#calibrate')
-                mp.set_input_files('#handheldCamera', str(cal_dark_path))
                 expect(mp.locator('#actions .primary')).to_have_text('Сохранить ряд')
                 mp.click('#actions .primary')
-                expect(mp.locator('#actions .primary')).to_have_text('Снять и распознать')
+                assert mp.evaluate('profile.learned === true && live === true')
 
-                # Without selecting house, scan buttons must be disabled!
+                # Without selecting house, scan button is disabled; after selecting house -> enabled
                 expect(mp.locator('#actions .primary')).to_be_disabled()
                 mp.select_option('#house', '20')
                 expect(mp.locator('#actions .primary')).to_be_enabled()
 
-                # Scan A3 2xA4 photo -> review screen shows 53, NOTHING sent to Google yet!
-                mp.set_input_files('#handheldCamera', str(scan_path))
+                # Rotate & zoom out live stream (720x1280 portrait far!) WITHOUT recalibrating -> scan gives 53!
+                mp.evaluate('x => setCamFrame(x, 720, 1280)', _b64.b64encode(scan_jpg).decode())
+                mp.wait_for_timeout(200)
+                mp.click('#actions .primary')
                 expect(mp.locator('#sum')).to_have_text('53')
                 assert mp.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                assert mp.evaluate('window.__gumCalls === 0')
                 assert not (folder / 'app' / 'sent').exists()
 
                 # Explicit Confirm -> opens confirmation dialog -> explicit "Подтвердить запись" -> writes once!
@@ -669,8 +755,10 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
                 expect(mp.locator('#checkoutStatus')).to_contain_text('Чек уже в журнале')
                 expect(mp.locator('#actions .primary')).to_be_disabled()
 
-                # Switching back to fixed camera mode restores fixed UI cleanly
-                mp.click('#handheldMode')
+                # Uncheck AprilTag restores normal mode cleanly
+                mp.click('#settings')
+                mp.uncheck('#aprilTag')
+                mp.click('dialog .primary')
                 expect(mp.locator('#camera')).to_be_visible()
                 expect(mp.locator('#chooseField')).to_be_visible()
                 mctx.close()

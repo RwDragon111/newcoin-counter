@@ -73,7 +73,7 @@ def _extract_face(gray, cx, cy, d, contour):
         return None
     floor = float(p40 + max(0.02, strength * 0.14))
     stroke_mid = float(max(0.04, (p82 - floor) * 0.85))
-    clean = np.tanh(np.maximum(0.0, inner - floor) / stroke_mid)
+    clean = np.tanh(np.maximum(np.float32(0.0), inner - np.float32(floor)) / np.float32(stroke_mid)).astype(np.float32)
     clean[~imask] = 0.0
     clean = cv.GaussianBlur(clean, (3, 3), 0.72)
     clean[~imask] = 0.0
@@ -339,6 +339,12 @@ def masks(frame, trace=None, suppress_seam=False):
             pale=cv.bitwise_and(pale,gt(gb,6))
             pale=cv.bitwise_and(pale,gt(g,level*.55))
             light=cv.bitwise_or(light,pale)
+        if suppress_seam and min(g.shape)>=16:
+            # Keep the 50% chroma edge on distant/upscaled AprilTag frames so JPEG halos do not inflate small coins.
+            w_red=cv.resize(warmth,None,fx=.125,fy=.125,interpolation=cv.INTER_AREA)
+            w_peak=cv.resize(cv.dilate(w_red,np.ones((7,7),np.uint8)),(g.shape[1],g.shape[0]))
+            w_mid=np.maximum(base+10.0,base+(w_peak.astype(np.float32)-base)*.45)
+            light=cv.bitwise_and(light,(warmth.astype(np.float32)>w_mid).astype(np.uint8)*255)
         # Edge evidence breaks shadows bridging adjacent pale tokens.
         chroma_edges=cv.Canny(warmth,38,92)
         kill=cv.bitwise_and(chroma_edges,lt(warmth,base+24))
@@ -465,22 +471,27 @@ def segment(frame,minimum,profile,trace=None,roi=None,suppress_seam=False):
             ambiguous=detail.get('reject') in ('too many peaks','overlap','insufficient independent boundaries')
             output.extend(pieces or [(c,'compound' if ambiguous else '',None)])
         yield side,output
-def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None,need_faces=False,roi_mask=None,suppress_seam=False):
+def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None,need_faces=False,roi_mask=None,suppress_seam=False,exclude_mask=None,keep_rect_xy=False):
     h, w = frame.shape[:2]
     raw_field = frame
     result = []
     roi=None
     dist_in=None
+    zone_mask=None
     if roi_mask is not None:
-        roi=roi_mask
-        dist_in=cv.distanceTransform(roi,cv.DIST_L2,5)
-        frame=frame.copy()
-        sample=frame[::5,::5][roi[::5,::5]>0]
-        if not sample.size:
-            raise ValueError('Поле слишком мало.')
-        frame[roi==0]=np.median(sample,axis=0)
-    elif polygon is not None:
-        roi=cv.fillConvexPoly(np.zeros((h,w),np.uint8),polygon,255)
+        zone_mask=roi_mask.copy()
+        roi=roi_mask.copy()
+    if polygon is not None:
+        poly_roi=cv.fillConvexPoly(np.zeros((h,w),np.uint8),polygon,255)
+        roi=poly_roi if roi is None else cv.bitwise_and(roi,poly_roi)
+    if exclude_mask is not None:
+        keep=cv.bitwise_not(exclude_mask)
+        roi=keep if roi is None else cv.bitwise_and(roi,keep)
+        if zone_mask is not None:
+            zone_mask=cv.bitwise_and(zone_mask,keep)
+    if zone_mask is not None:
+        dist_in=cv.distanceTransform(zone_mask,cv.DIST_L2,5)
+    if roi is not None:
         frame=frame.copy()
         # Outside colours must not set the exposure or chroma of the field.
         sample=frame[::5,::5][roi[::5,::5]>0]
@@ -535,7 +546,7 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
                 reason = 'Край кадра'
             elif min(a,b) < min_aspect*max(a,b) or area < .91*ha or roundness < min_round:
                 reason = 'Форма или наложение'
-            elif inverse is not None and (x < 32 or y < 32 or x+bw > w-32 or y+bh > h-32):
+            elif dist_in is None and inverse is not None and (x < 32 or y < 32 or x+bw > w-32 or y+bh > h-32):
                 reason = 'У границы поля'
             if partial and reason in ('','Форма или наложение'):
                 reason='Не видна граница. Раздвиньте монеты.'
@@ -543,6 +554,28 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
                     cv.pointPolygonTest(polygon,(int(px),int(py)),True)<=max(2,.04*size)
                     for px,py in hull[:,0]):
                 reason='У границы поля'
+            if roi is not None:
+                cx_i=int(np.clip(round(float(box[0])),0,w-1))
+                cy_i=int(np.clip(round(float(box[1])),0,h-1))
+                if roi[cy_i,cx_i]==0 or (exclude_mask is not None and exclude_mask[cy_i,cx_i]>0):
+                    skip('outside_roi')
+                    continue
+                bx0,by0,bw0,bh0=cv.boundingRect(contour)
+                bx1,by1=min(w,bx0+bw0),min(h,by0+bh0)
+                if bx1>bx0 and by1>by0:
+                    cm=np.zeros((by1-by0,bx1-bx0),np.uint8)
+                    cv.drawContours(cm,[contour-np.int32([bx0,by0])],0,255,-1)
+                    total_px=cv.countNonZero(cm)
+                    if total_px>0:
+                        in_roi=cv.countNonZero(cv.bitwise_and(cm,roi[by0:by1,bx0:bx1]))
+                        if in_roi/total_px<.60:
+                            skip('outside_roi')
+                            continue
+                        if exclude_mask is not None:
+                            in_ex=cv.countNonZero(cv.bitwise_and(cm,exclude_mask[by0:by1,bx0:bx1]))
+                            if in_ex/total_px>.05:
+                                skip('tag_excluded')
+                                continue
             if roi_edge_dist is not None and roi_edge_dist<=max(2.5,.04*size):
                 reason='У границы поля'
             poly = cv.approxPolyDP(contour, max(1, size*.012), True).astype('float32')
@@ -553,7 +586,7 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
                 poly = cv.perspectiveTransform(poly, inverse)
             item = dict(x=round(float(center[0,0,0])), y=round(float(center[0,0,1])),
                 d=round(size,2), side=side, shape=reason, value=None,
-                points=poly[:,0,:].round().astype(int).tolist())
+                points=poly[:,0,:].round().astype(int).tolist(), _fx=fx, _fy=fy)
             if need_faces and not reason:
                 item['_geom'] = (fx, fy, size, contour)
             result.append(item)
@@ -561,7 +594,7 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
     # outer one, including its "cut off" state when it meets the frame.
     unique = []
     for c in sorted(result, key=lambda z: (z['shape']=='Форма или наложение', -z['d'])):
-        if any(abs(c['x']-k['x'])+abs(c['y']-k['y']) < k['d']*.19
+        if any(abs(c['_fx']-k['_fx'])+abs(c['_fy']-k['_fy']) < k['d']*.19
                and c['d'] > k['d']*.58 for k in unique):
             if trace is not None:trace['filtered'].append([c['x'],c['y'],'duplicate'])
             continue
@@ -575,37 +608,44 @@ def measure(frame, inverse=None, minimum=24,profile=None,trace=None,polygon=None
     else:
         for c in unique:
             c.pop('_geom', None)
+    if not keep_rect_xy:
+        for c in unique:
+            c.pop('_fx', None)
+            c.pop('_fy', None)
     return sorted(unique, key=lambda c: c['x'])
 
 
-def calibrate(coins, marked, expected_scale=None, scale_error=None):
+def calibrate(coins, marked, expected_scale=None, scale_error=None, scale_tol=.085, free_order=False):
     row = [c for c in coins if not c['shape']]
     message = 'Положите в ряд по одной монете каждого номинала с промежутками.'
     if len(row)!=5:
         raise ValueError(f'Целых монет в ряду — {len(row)}. '+message)
-    if row[0]['d'] > row[-1]['d']:
+    if free_order:
+        row.sort(key=lambda c: c['d'])
+    elif row[0]['d'] > row[-1]['d']:
         row.reverse()
     sizes = np.array([c['d'] for c in row])
     scales = sizes/FLATS
     scale = np.median(scales)
     if np.max(abs(scales/scale-1))>.095 or np.min(np.diff(sizes)/sizes[:-1]) < .12:
         raise ValueError('Проверьте порядок 1, 2, 5, 10, 20 и наклон камеры.')
-    pts = np.array([[c['x'], c['y']] for c in row], float)
-    origin = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - origin)
-    if np.ptp((pts - origin) @ vt[1]) > sizes[-1]*.84:
-        raise ValueError('Выровняйте ряд по линии.')
+    if not free_order:
+        pts = np.array([[c['x'], c['y']] for c in row], float)
+        origin = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - origin)
+        if np.ptp((pts - origin) @ vt[1]) > sizes[-1]*.84:
+            raise ValueError('Выровняйте ряд по линии.')
     if sizes[0] < 36:
         raise ValueError('Приблизьте камеру. Мелкая монета должна быть шире 36 пикселей.')
     target_scale = expected_scale if expected_scale is not None else (5.0 if marked else None)
-    if target_scale is not None and abs(scale/target_scale-1) > .085:
+    if target_scale is not None and abs(scale/target_scale-1) > scale_tol:
         raise ValueError(scale_error or 'Проверьте расстояние между метками — 260 × 170 мм по центрам.')
     for c, v in zip(row, VALUES):
         c['value'] = v
     return sizes.tolist()
 
 
-def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_scale=None, scale_error=None):
+def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_scale=None, scale_error=None, scale_tol=.085, free_order=False):
     """Order on the rectified plane. Labels are tentative until all rows pass."""
     from itertools import combinations
     if layout not in (None,'light','dark','single','double'):
@@ -666,7 +706,7 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_s
             if 0<len(good)<5:
                 for indices in combinations(range(5),len(good)):
                     scales=np.array([c['d']/FLATS[i] for c,i in zip(good,indices)])
-                    ref=expected_scale if expected_scale is not None else (5 if marked else (reference or np.median(scales)))
+                    ref=(reference or np.median(scales)) if free_order else (expected_scale if expected_scale is not None else (5 if marked else (reference or np.median(scales))))
                     if max(abs(scales/ref-1))<=.095 and (len(good)<3 or reference or marked or expected_scale is not None or
                             max(abs(scales/ref-1))<=.05):
                         options.append(indices)
@@ -686,9 +726,9 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_s
             errors.append(prefix+f'Целых монет {len(good)} из 5. '+detail)
             continue
         try:
-            if good[0]['d']>good[-1]['d'] and layout:
+            if not free_order and good[0]['d']>good[-1]['d'] and layout:
                 raise ValueError('Начните с 1 слева, завершите 20 справа.')
-            samples[side]=calibrate(good,bool(marked),expected_scale=expected_scale,scale_error=scale_error)
+            samples[side]=calibrate(good,bool(marked),expected_scale=expected_scale,scale_error=scale_error,scale_tol=scale_tol,free_order=free_order)
             for c in good:
                 c['original']['value']=c['value']
         except ValueError as exc:
@@ -814,26 +854,34 @@ def _encode_rectified(field):
     return 'data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii')
 
 
-def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=None, trace=None, handheld=False, handheld_mat=False):
+def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=None, trace=None, handheld=False, handheld_mat=False, april_tag=False):
     h,w = frame.shape[:2]
     mat_info = None
     roi_mask = None
+    exclude_mask = None
+    wide_mat_id = None
     expected_scale = None
     scale_error = None
-    if handheld_mat:
+    scale_tol = .085
+    free_order = False
+    use_april = bool(april_tag or handheld_mat)
+    if use_april:
         if markers:
-            raise ValueError('Нельзя совмещать режим «Скан с руки» и синие метки.')
-        from handheld_mat import rectify_wide_mat, PROFILE_VERSION, SPEC_VERSION, PX_PER_MM
-        field, mat_info, roi_mask = rectify_wide_mat(frame)
-        inv, marks = None, None
+            raise ValueError('Выключите выравнивание по синим меткам при использовании AprilTag.')
+        from handheld_mat import rectify_apriltag_plane, PROFILE_VERSION, SPEC_VERSION, PX_PER_MM
+        field, h_inv, mat_info, roi_mask, exclude_mask = rectify_apriltag_plane(frame, strict_wide=bool(handheld_mat and not april_tag))
+        wide_mat_id = mat_info['id']
+        inv = h_inv if april_tag else None
+        marks = None
         expected_scale = PX_PER_MM
+        scale_tol = .70 if april_tag else .085
+        free_order = bool(april_tag)
         scale_error = 'Проверьте масштаб печати 100 % (контрольная риска должна быть 50 мм).'
         if profile:
-            if (profile.get('kind') != 'handheld-mat' or profile.get('v') != PROFILE_VERSION or
-                    profile.get('spec') != SPEC_VERSION or
+            if (profile.get('kind') not in ('apriltag', 'handheld-mat') or profile.get('v') != PROFILE_VERSION or
                     abs(float(profile.get('pxPerMm', 0)) - PX_PER_MM) > 1e-6 or
                     len(profile.get('sizes') or []) != 5 or len(profile.get('back') or []) != 5):
-                raise ValueError('Профиль калибровки устарел или не подходит для режима «Скан с руки». Повторите настройку.')
+                raise ValueError('Профиль калибровки AprilTag устарел. Снимите калибровочный ряд заново.')
     else:
         field, inv, marks = plane(frame) if markers else (frame, None, None)
         if markers and marks is None:
@@ -845,7 +893,7 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
     # Insets on a marked sheet belong to the rectified plane. Detect the four
     # anchors on the full photo, then restrict segmentation to the selected pixels.
     polygon=None
-    if handheld_mat:
+    if use_april:
         pass
     elif isinstance(zone,dict):
         polygon=field_polygon(zone,field.shape[1],field.shape[0])
@@ -864,18 +912,21 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
         field=field[y:y2,x:x2]
         translate=np.array([[1.,0,x],[0,1.,y],[0,0,1.]])
         inv=inv@translate if markers else translate
-    if handheld_mat:
-        minimum = profile['sizes'][0]*.47 if profile else max(16.0, 20.0*expected_scale*.47)
+    if use_april:
+        minimum = profile['sizes'][0]*.47 if profile else max(16.0, 20.0*expected_scale*.38)
     else:
         minimum = profile['sizes'][0]*.47 if profile else min(field.shape[:2])*.036
     if trace is not None:
         trace.update(marks=marks,inverse=inv.tolist() if inv is not None else None,mat=mat_info)
     need_faces = mode == 'calibrate' or bool(profile and profile.get('glyphs'))
     coins = measure(field, inv, max(16, minimum), profile, trace, polygon, need_faces=need_faces,
-                    roi_mask=roi_mask, suppress_seam=handheld_mat)
+                    roi_mask=roi_mask, suppress_seam=(use_april or wide_mat_id in ('a3_wide', 'a3_std')),
+                    exclude_mask=exclude_mask, keep_rect_xy=True)
     if mode=='empty':
         for c in coins:
             c.pop('_face', None)
+            c.pop('_fx', None)
+            c.pop('_fy', None)
         zone_g=field[::7,::7,1]
         if roi_mask is not None:
             zone_g=zone_g[roi_mask[::7,::7]>0]
@@ -888,27 +939,34 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
             'Блики или резкие тени. Выровняйте свет.' if hi-lo>76 or hi>249 else
             'Зона свободна. Освещение ровное.'))
         out = dict(note=reason, objects=len(coins), range=[round(lo),round(hi)])
-        if handheld_mat:
+        if april_tag:
+            out.update(mat=mat_info)
+        elif handheld_mat:
             out.update(rectified=_encode_rectified(field), rectifiedSize=[field.shape[1], field.shape[0]], mat=mat_info)
         return out
     if mode=='calibrate':
         orig_profile = profile
         try:
-            cal_profile=prepare_rows(coins,inv,marks,profile,layout,[w,h],expected_scale=expected_scale,scale_error=scale_error)
+            cal_profile=prepare_rows(coins,inv,marks,profile,layout,[w,h],expected_scale=expected_scale,
+                                     scale_error=scale_error,scale_tol=scale_tol,free_order=free_order)
         except ValueError as exc:
             for c in coins:
                 c.pop('_face', None)
+                c.pop('_fx', None)
+                c.pop('_fy', None)
             if not layout:
                 raise
             out = dict(coins=coins,marks=marks,profile=None,calibrationError=str(exc))
-            if handheld_mat:
+            if april_tag:
+                out.update(mat=mat_info)
+            elif handheld_mat:
                 out.update(rectified=_encode_rectified(field), rectifiedSize=[field.shape[1], field.shape[0]], mat=mat_info)
             return out
-        if handheld_mat:
+        if use_april:
             from handheld_mat import PROFILE_VERSION, SPEC_VERSION, PX_PER_MM
             profile = dict(
                 v=PROFILE_VERSION,
-                kind='handheld-mat',
+                kind='apriltag' if april_tag else 'handheld-mat',
                 spec=SPEC_VERSION,
                 pxPerMm=PX_PER_MM,
                 sizes=cal_profile['sizes'],
@@ -924,6 +982,8 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
             glyphs = dict(orig_profile['glyphs'])
         for c in sorted(coins, key=lambda z: (z['side'] != 'A', z['d'])):
             face = c.pop('_face', None)
+            c.pop('_fx', None)
+            c.pop('_fy', None)
             if face is not None and not c['shape'] and c['value'] in VALUES and str(c['value']) not in glyphs:
                 glyphs[str(c['value'])] = _encode_glyph(face)
         if len(glyphs) >= 2:
@@ -934,18 +994,26 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
         if not markers:
             for i,a in enumerate(coins):
                 for b in coins[:i]:
-                    if np.hypot(a['x']-b['x'], a['y']-b['y']) < .385*(a['d']+b['d']):
+                    ax = a['_fx'] if use_april else a['x']
+                    ay = a['_fy'] if use_april else a['y']
+                    bx = b['_fx'] if use_april else b['x']
+                    by = b['_fy'] if use_april else b['y']
+                    if np.hypot(ax-bx, ay-by) < .385*(a['d']+b['d']):
                         for c in (a,b):
                             c.update(shape='Сильное перекрытие. Раздвиньте монеты.',value=None)
-            if not handheld_mat:
+            if not use_april:
                 local_twenty(coins, profile)
         if profile.get('glyphs'):
             _match_glyphs(coins, profile['glyphs'])
         for c in coins:
             c.pop('_face', None)
+            c.pop('_fx', None)
+            c.pop('_fy', None)
     else:
         for c in coins:
             c.pop('_face', None)
+            c.pop('_fx', None)
+            c.pop('_fy', None)
     if roi_mask is not None:
         level = float(np.median(field[::8, ::8, 1][roi_mask[::8, ::8] > 0]))
     else:
@@ -957,6 +1025,8 @@ def detect(frame, mode='scan', profile=None, markers=False, zone=None, layout=No
         note = (note + ' Сверьте монеты с оранжевой меткой: размер и цифра на монете расходятся.').strip()
     if trace is not None:trace['coins']=coins
     out = dict(coins=coins, profile=profile, marks=marks, note=note, level=level)
-    if handheld_mat:
+    if april_tag:
+        out.update(mat=mat_info)
+    elif handheld_mat:
         out.update(rectified=_encode_rectified(field), rectifiedSize=[field.shape[1], field.shape[0]], mat=mat_info)
     return out

@@ -178,25 +178,26 @@ function validArea(zone){
   return (turns.every(n=>n>=10)||turns.every(n=>n<=-10))&&Math.abs(turns[0]+turns[2])>=200
 }
 function operatorOptions(header){
-  const {mode,profile,zone,markers,layout,handheld_mat}=JSON.parse(header);
+  const {mode,profile,zone,markers,layout,handheld_mat,april_tag}=JSON.parse(header);
   if(layout!==undefined&&(mode!=='calibrate'||!['light','dark','single','double'].includes(layout)))throw RangeError();
   if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean')throw RangeError();
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
   const validGlyphs=g=>g===undefined||g===null||(typeof g==='object'&&!Array.isArray(g)&&
     Object.keys(g).length<=5&&Object.entries(g).every(([k,v])=>['1','2','5','10','20'].includes(k)&&
       typeof v==='string'&&v.length>=16&&v.length<=2048&&/^[A-Za-z0-9+/]+={0,2}$/.test(v)));
-  if(handheld_mat===true){
-    if(markers||zone!==null||(!profile&&mode==='scan'))throw RangeError();
-    if(!profile)return {mode,markers:false,zone:null,layout,handheld_mat:true,profile:null};
+  if(april_tag===true||handheld_mat===true){
+    if(markers||(!profile&&mode==='scan'))throw RangeError();
+    if(zone!==null&&zone!==undefined&&!validArea(zone))throw RangeError();
+    const outOpts={mode,markers:false,zone:null,layout,...(april_tag?{april_tag:true}:{handheld_mat:true})};
+    if(!profile)return {...outOpts,profile:null};
     const {v,kind,spec,pxPerMm,sizes,back,learned,glyphs,mat}=profile;
-    if(v!==1||kind!=='handheld-mat'||spec!=='handheld-wide-v1'||!Number.isFinite(pxPerMm)||pxPerMm<1||pxPerMm>20||
+    if(v!==1||!['apriltag','handheld-mat'].includes(kind)||spec!=='handheld-wide-v1'||!Number.isFinite(pxPerMm)||pxPerMm<1||pxPerMm>20||
        !vector(sizes,5,1,4096)||!vector(back,5,1,4096)||!validGlyphs(glyphs)||
-       (mat!==undefined&&mat!==null&&!['a4_wide','a3_wide'].includes(mat)))
+       (mat!==undefined&&mat!==null&&!['a4_wide','a3_wide','a4_std','a3_std'].includes(mat)))
       throw RangeError();
-    return {mode,markers:false,zone:null,layout,handheld_mat:true,
-      profile:{v,kind,spec,pxPerMm,sizes,back,learned:!!learned,...(mat?{mat}:{}),...(glyphs?{glyphs}:{})}}
+    return {...outOpts,profile:{v,kind,spec,pxPerMm,sizes,back,learned:!!learned,...(mat?{mat}:{}),...(glyphs?{glyphs}:{})}}
   }
-  if(handheld_mat!==undefined&&handheld_mat!==false)throw RangeError();
+  if((handheld_mat!==undefined&&handheld_mat!==false)||(april_tag!==undefined&&april_tag!==false))throw RangeError();
   if(!validArea(zone)||(!profile&&mode==='scan'))throw RangeError();
   if(zone.v===2&&Object.keys(zone).length!==2)throw RangeError();
   if(!profile)return {mode,markers,zone,layout,profile:null};
