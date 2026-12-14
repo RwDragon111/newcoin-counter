@@ -77,6 +77,17 @@ async function ownerControls(body){
        const pin=document.createElement('strong');
        pin.id='pairingCode';pin.textContent='Код телефона · '+data.code;group.prepend(pin);
        if(!data.secure){info.textContent='Режим фото без записи в таблицу.';return}
+       if(data.invite){
+         const link=document.createElement('p');
+         link.textContent=data.invite.url;link.style.overflowWrap='anywhere';
+         if(data.invite.qr){
+           const img=document.createElement('img');
+           img.src='data:image/png;base64,'+data.invite.qr;
+           img.width=176;img.height=176;img.alt='QR для входа с телефона по Wi-Fi';
+           link.prepend(img,document.createElement('br'))
+         }
+         pin.after(link)
+       }
        info.textContent=data.open?'Смена «'+data.title+'». Сверьте номер на экране телефона перед допуском.':
          desk?'Разрешить подтверждённым телефонам запись в «'+desk.title+'» после их подтверждения?':
           'Смена закрыта. Для доступа телефонов выберите Google Таблицу и лист.';

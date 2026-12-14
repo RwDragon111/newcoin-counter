@@ -19,7 +19,7 @@ function readPort(value,fallback){
   if(!Number.isInteger(n)||n<1024||n>65535)throw Error('Укажите порт от 1024 до 65535.');
   return n
 }
-const port=readPort(process.env.NEWCOINS_PORT,17839), phonePort=readPort(process.env.NEWCOINS_PHONE_PORT,17841);
+export const port=readPort(process.env.NEWCOINS_PORT,17839), phonePort=readPort(process.env.NEWCOINS_PHONE_PORT,17841);
 if(port===phonePort)throw Error('Порты кассы и телефона должны различаться.');
 const privateIP=ip=>isIPv4(ip)&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 const number=ip=>ip.split('.').reduce((v,n)=>(v<<8)+Number(n),0);
@@ -105,7 +105,7 @@ export function desktop(call,close,shift=null){
 
 // The owner opens one shift from loopback. Only a random shift handle reaches operators.
 // All clients ultimately submit to the same locked SQLite outbox in Ledger.submit().
-export function shiftGate(call,secure=true){
+export function shiftGate(call,secure=true,invite){
   let pairing=null;
   function bind(code,sessions,prune){pairing={code,sessions,prune}}
   const permitted=s=>!!active&&s.grant===active.desk.event&&pairing.sessions.get(s.token)===s;
@@ -137,7 +137,7 @@ export function shiftGate(call,secure=true){
     }
     const devices=[...pairing.sessions.values()].map(s=>({label:s.label,name:s.name,allowed:permitted(s)}));
     return {title:active?.desk.title||'',open:!!active,shift:active?.desk.event,
-      code:pairing.code,secure:true,devices}
+      code:pairing.code,secure:true,devices,invite}
   }
   async function submit(entry){
     const shift=active;
@@ -242,7 +242,8 @@ export function pinWindow(){
 }
 export const formatPin=n=>String(n).padStart(4,'0');
 export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
-  const host=net.address+':'+phonePort;
+  if(net.dnsName&&!tls)throw Error('Для доменного имени нужен HTTPS.');
+  const host=(net.dnsName||net.address)+':'+phonePort;
   const origin=(tls?'https://':'http://')+host;
   const sessions=new Map();
   const code=formatPin(randomInt(10000));
@@ -259,6 +260,7 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
   const server=service(async(req,res)=>{
     const peer=req.socket.remoteAddress,now=clock();
     if(!isIPv4(peer)||(!privateIP(peer)&&!net.internal)||((number(peer)^number(net.address))&number(net.netmask))!==0||
+       (net.dnsName&&req.socket.servername!==net.dnsName)||
        req.headers.host!==host||req.headers.origin&&req.headers.origin!==origin)return reject(res);
     res.setHeader('Permissions-Policy','camera='+(tls?'(self)':'()')+', microphone=(), geolocation=()');
     prune();
@@ -414,7 +416,7 @@ export async function start(net,tls=null){
     const listen=async(s,address,port)=>{
       servers.push(s);s.listen(port,address);await once(s,'listening');
     };
-    const shift=net?shiftGate(call,!!tls):null;
+    const shift=net?shiftGate(call,!!tls,net.invite):null;
     await listen(desktop(call,close,shift),local,port);
     console.log('Касса  http://127.0.0.1:'+port+'   ·   Ctrl+C для выхода');
     if(net){
