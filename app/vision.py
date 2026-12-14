@@ -608,8 +608,8 @@ def calibrate(coins, marked, expected_scale=None, scale_error=None):
 def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_scale=None, scale_error=None):
     """Order on the rectified plane. Labels are tentative until all rows pass."""
     from itertools import combinations
-    if layout not in (None,'single','double'):
-        raise ValueError('Выберите один или два ряда.')
+    if layout not in (None,'light','dark','single','double'):
+        raise ValueError('Выберите светлую или чёрную сторону.')
     double=layout=='double'
     points=np.float32([[[c['x'],c['y']]] for c in coins])
     if inverse is not None and coins:
@@ -617,19 +617,28 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_s
     groups={'A':[],'B':[]}
     for c,point in zip(coins,points):
         groups[c['side']].append(dict(c,x=float(point[0,0]),y=float(point[0,1]),original=c))
-    sides='AB' if double else ('B' if groups['B'] and not groups['A'] else 'A')
+    if layout=='light':
+        sides='A'
+    elif layout=='dark':
+        sides='B'
+    else:
+        sides='AB' if double else ('B' if groups['B'] and not groups['A'] else 'A')
     errors=[]
     samples={}
-    if not double and groups['A'] and groups['B']:
-        errors.append('В одном ряду нужны одинаковые стороны. Для двух рядов выберите «Два ряда».')
-    if sides=='B' and not profile:
+    if layout=='light' and groups['B']:
+        errors.append('Для калибровки светлой стороны положите монеты лицевой (светлой) стороной вверх.')
+    elif layout=='dark' and groups['A']:
+        errors.append('Для калибровки чёрной стороны положите монеты тёмной стороной вверх.')
+    elif layout in (None,'single') and groups['A'] and groups['B']:
+        errors.append('В одном ряду нужны одинаковые стороны. Выберите «Светлая сторона» или «Чёрная сторона».')
+    if layout in (None,'single') and sides=='B' and not profile:
         errors.append('Сначала сохраните светлый ряд.')
     if double and groups['A'] and groups['B']:
         if max(c['y'] for c in groups['A'])>=min(c['y'] for c in groups['B']):
             errors.append('Разделите ряды. Светлые сверху, тёмные снизу.')
     for side in sides:
-        name=('Верхний' if side=='A' else 'Нижний') if double else ('Светлый' if side=='A' else 'Тёмный')
-        prefix=name+' ряд. '
+        name=('Верхний' if side=='A' else 'Нижний') if double else ('Светлая сторона' if side=='A' else 'Чёрная сторона')
+        prefix=name+'. '
         items=groups[side]
         if len(items)>=2:
             pts=np.array([[c['x'],c['y']] for c in items],float)
@@ -686,12 +695,17 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_s
             errors.append(prefix+str(exc))
     if errors:
         raise ValueError(' '.join(errors))
-    sizes=samples['A'] if 'A' in samples else profile['sizes']
+    sizes=samples['A'] if 'A' in samples else (profile['sizes'] if profile else samples['B'])
+    learned='B' in samples
     if 'B' in samples:
-        ratios=np.asarray(samples['B'])/sizes
-        if max(abs(ratios-1))>(.085 if double else .17):
-            raise ValueError('У рядов разный масштаб. Выровняйте камеру или включите четыре метки.')
+        if 'A' in samples or profile:
+            ratios=np.asarray(samples['B'])/sizes
+            if max(abs(ratios-1))>(.085 if double else .17):
+                raise ValueError('У рядов разный масштаб. Выровняйте камеру или включите четыре метки.')
         back=samples['B']
+    elif profile and profile.get('learned') and profile.get('back') and max(abs(np.asarray(profile['back'])/sizes-1))<=.17:
+        back=profile['back']
+        learned=True
     else:
         # A bright rim adds a roughly constant number of pixels at each
         # diameter. Taking max(d/flat) magnifies that bias on small sensors.
@@ -702,7 +716,7 @@ def prepare_rows(coins, inverse, marked, profile, layout, resolution, expected_s
         if 0<offset<7 and residual<1.8 and abs(slope/scale-1)<.075:
             scale=slope
         back=(FLATS*scale).round(2).tolist()
-    return dict(resolution=resolution,sizes=sizes,marks=marked,back=back,learned='B' in samples)
+    return dict(resolution=resolution,sizes=sizes,marks=marked,back=back,learned=learned)
 
 
 def classify(coins, profile):

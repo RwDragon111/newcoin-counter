@@ -32,12 +32,11 @@ const cameraSlot=()=>source+(operator&&isCam()?(preset==='720'?':720':preset==='
 const sameScale=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&((a[0]===b[0]&&a[1]===b[1])||(a[0]===b[1]&&a[1]===b[0]));
 const layout=$('#layout');
 function guide(){
+  const sideText=layout.value==='dark'?'тёмной стороной вверх':'лицевой (светлой) стороной вверх';
   if(handheldMat){
-    return layout.value==='double'?'Сверху светлые, снизу тёмные на поле A4 или A3 Wide. В каждом ряду 1, 2, 5, 10, 20 с зазорами. Все четыре метки AprilTag должны быть видны.':
-      'Положите светлые 1, 2, 5, 10, 20 слева направо с зазорами на поле A4 или A3 Wide (все четыре метки видны).'+(profile?' Для оборота переверните весь ряд и снимите калибровочный кадр.':'')
+    return 'Положите 1, 2, 5, 10, 20 '+sideText+' слева направо с зазорами на поле A4 или A3 Wide (все четыре метки видны).'
   }
-  return layout.value==='double'?'Сверху светлые, снизу тёмные. В каждом ряду слева направо 1, 2, 5, 10, 20. Оставьте зазоры.':
-    'Положите светлые 1, 2, 5, 10, 20 слева направо с зазорами.'+(profile?' Для оборота переверните весь ряд и нажмите «Настроить».':'')
+  return 'Положите 1, 2, 5, 10, 20 '+sideText+' слева направо с зазорами.'
 }
 layout.onchange=()=>notice(guide());
 const key=()=>handheldMat?HANDHELD_PROFILE_KEY:'profile:'+cameraSlot();
@@ -301,7 +300,7 @@ $('#calibrate').onclick=()=>{
     if(busy||sending||mode!=='idle')return;
     handheldCalibrating=true;
     ready();
-    notice('Выберите один или два ряда и снимите калибровочный кадр. '+guide());
+    notice('Выберите «Светлая сторона» или «Чёрная сторона» и снимите калибровочный кадр. '+guide());
     return
   }
   scan(true)
@@ -341,7 +340,7 @@ function render(){
   if(busy)action('Обработка…',null,true).disabled=true;
   else if(mode==='setup'){
     action('Повторить',ready);
-    if(result.profile)action(layout.value==='double'?'Сохранить оба ряда':'Сохранить ряд',saveProfile,true)
+    if(result.profile)action('Сохранить ряд',saveProfile,true)
   }else if(mode==='review'){
     action('Заново',ready);action(needCheck?'Сверить':'Подтвердить',commit,true)
   }else if(mode==='done'){
@@ -627,7 +626,7 @@ async function scanHandheldFile(file,setup){
     const options={
       zone:null,
       mode:setup?'calibrate':'scan',
-      profile:setup&&(layout.value==='double'||!profile)?null:profile,
+      profile:setup&&!profile?null:profile,
       markers:false,
       handheld_mat:true,
       ...(setup?{layout:layout.value}:{})
@@ -656,8 +655,7 @@ async function scanHandheldFile(file,setup){
     const matLabel=info.mat?.label||'AprilTag Wide';
     state((setup?'Сверка ряда · ':'Проверка кадра · ')+matLabel);
     if(setup){
-      notice(result.calibrationError||(layout.value==='double'?'Сверьте обе строки 1, 2, 5, 10, 20. Светлые сверху, тёмные снизу.':
-        result.profile?.learned?'Сверьте все пять подписей оборота.':'Сверьте пять подписей слева направо.'),!!result.calibrationError)
+      notice(result.calibrationError||(layout.value==='dark'?'Сверьте пять подписей чёрной (тёмной) стороны слева направо.':'Сверьте пять подписей светлой (лицевой) стороны слева направо.'),!!result.calibrationError)
     }else{
       counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
       const issues=result.coins.filter(c=>!c.value);
@@ -734,7 +732,7 @@ async function scan(setup,empty=false){
     const capturedRaw=geometry?.raw,capturedSlot=key();
     const data=blob||await deadline(new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',setup?.92:operator?.86:.92)),5000,'Кадр не готов. Повторите снимок.');
     if(!data)throw Error('Не удалось получить снимок. Повторите ещё раз.');
-    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&(layout.value==='double'||!profile)?null:profile,markers:hasMarks(),...(setup?{layout:layout.value}:{})};
+    const options={zone:zone(),mode:empty?'empty':setup?'calibrate':'scan',profile:setup&&!profile?null:profile,markers:hasMarks(),...(setup?{layout:layout.value}:{})};
     const request=async()=>{
       // Capture immediately, but respect the 250 ms interval on the operator socket.
       const wait=nextUploadAt-performance.now();
@@ -755,8 +753,7 @@ async function scan(setup,empty=false){
     live=false;if(operator&&stream)video.pause();video.hidden=true;canvas.hidden=false;draw();mode=setup?'setup':'review';
     state(setup?'Сверка ряда':source==='demo'?'Учебный чек':'Проверка кадра');
     if(setup){
-      notice(result.calibrationError||(layout.value==='double'?'Сверьте обе строки 1, 2, 5, 10, 20. Светлые сверху, тёмные снизу.':
-        result.profile.learned?'Сверьте все пять подписей оборота.':'Сверьте пять подписей слева направо.'),!!result.calibrationError)
+      notice(result.calibrationError||(layout.value==='dark'?'Сверьте пять подписей чёрной (тёмной) стороны слева направо.':'Сверьте пять подписей светлой (лицевой) стороны слева направо.'),!!result.calibrationError)
     }else{
       counts=values.map(v=>result.coins.filter(c=>c.value===v).length);original=counts.slice();
       const issues=result.coins.filter(c=>!c.value);
@@ -777,19 +774,24 @@ async function scan(setup,empty=false){
 async function saveProfile(){
   if(!result?.profile||result.calibrationError||busy)return;
   const next={...result.profile};
+  const savedSide=layout.value;
   if(handheldMat){
     if(!write(HANDHELD_PROFILE_KEY,next))return;
-    profile=next;handheldCalibrating=false;layout.value='single';
+    profile=next;handheldCalibrating=false;layout.value='light';
     ready();
-    notice('Калибровка «Скана с руки» сохранена. Можно снимать монеты на A4 и A3 Wide без повторной настройки.');
+    notice(next.learned?'Калибровка «Скана с руки» сохранена (обе стороны). Можно снимать монеты на A4 и A3 Wide без повторной настройки.':
+      'Светлая сторона сохранена. Можно считать светлые монеты или выбрать «Чёрная сторона» и нажать «Настроить».');
     return
   }
   if(operator&&isCam())next.raw=geometry?.raw||result.raw;
   if(!write(result.slot||key(),next))return;
   if(stream&&operator)readCameraProfile();
-  layout.value='single';
+  layout.value='light';
   if(!operator||!stream)profile=next;
-  if(source==='demo')await example(2);else ready()
+  if(source==='demo')await example(2);else{
+    ready();
+    if(savedSide==='light'&&!next.learned)notice('Светлая сторона сохранена. Для оборота выберите «Чёрная сторона» и нажмите «Настроить».');
+  }
 }
 function dialog(title,html){
   $('#dialog h2').textContent=title;const body=$('#body');body.innerHTML=html;
@@ -856,7 +858,7 @@ $('#settings').onclick=async()=>{
   '<label>Камера<select id="devices"><option value="">По умолчанию</option></select></label>'+
   '<label><input id="markers" type="checkbox"> Выравнивать по четырём синим меткам</label>'+
   '<p><a href="/plate" target="_blank">Распечатать поле A4</a> · Центры на расстоянии 260 × 170 мм. Без меток держите камеру строго параллельно столу. После сдвига снимите ряд заново.</p>'+
-  '<p>Для оборота сохраните сначала ряд цифрами вверх. Переверните все пять монет на месте и нажмите «Настроить».</p>');
+  '<p>Для калибровки выберите «Светлая сторона» (монеты лицевой стороной вверх) или «Чёрная сторона» (тёмной стороной вверх) и нажмите «Настроить».</p>');
   const devices=$('#devices'),marks=$('#markers'),hm=$('#handheldMatOpt');marks.checked=marked;hm.checked=handheldMat;
   if(mode!=='idle')hm.disabled=true;
   if(operator&&mode==='idle'){

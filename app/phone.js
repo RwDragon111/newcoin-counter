@@ -92,7 +92,7 @@ function update(){
   el('confirmRow').hidden=!draft;
   el('layout').disabled=working;
   if(!calibrated)el('guide').textContent='На компьютере откройте «Настройка → Распечатать поле A4». В кадре нужны четыре точки. Слева направо 1, 2, 5, 10, 20. '+
-    (el('layout').value==='double'?'Светлые сверху, тёмные снизу.':'Сначала светлый ряд. Для оборота после сохранения выберите новый ряд и переверните монеты.');
+    (el('layout').value==='dark'?'Положите монеты тёмной стороной вверх.':'Положите монеты лицевой (светлой) стороной вверх. Для тёмной стороны после сохранения нажмите «Новый ряд» и выберите «Чёрная сторона».');
   el('samples').hidden=calibrated;
   el('scan').textContent=calibrated?'Посчитать':'Сверить ряд';
   document.querySelectorAll('button').forEach(b=>b.disabled=working);

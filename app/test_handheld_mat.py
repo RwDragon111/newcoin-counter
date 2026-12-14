@@ -213,9 +213,17 @@ def test_pdf_templates():
 
 
 def test_vision_acceptance():
-    # 1. Single-row calibration (A then B) and double-row calibration on A4 Wide
+    # 1. Explicit light-side ('light') and dark-side ('dark') calibration on A4 Wide, plus wrong-side rejection
     cal_a_jpg = photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=False, side='A'), rot_deg=12, tilt_x=10)
-    res_a = detect(decode_jpg(cal_a_jpg), mode='calibrate', layout='single', handheld_mat=True)
+    cal_b_jpg = photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=False, side='B'), rot_deg=-90, tilt_y=12)
+
+    # Wrong side placed when 'light' or 'dark' selected must fail cleanly
+    wrong_light = detect(decode_jpg(cal_b_jpg), mode='calibrate', layout='light', handheld_mat=True)
+    assert wrong_light['profile'] is None and 'светлой' in (wrong_light.get('calibrationError') or '').lower()
+    wrong_dark = detect(decode_jpg(cal_a_jpg), mode='calibrate', layout='dark', handheld_mat=True)
+    assert wrong_dark['profile'] is None and 'тёмной' in (wrong_dark.get('calibrationError') or '').lower()
+
+    res_a = detect(decode_jpg(cal_a_jpg), mode='calibrate', layout='light', handheld_mat=True)
     assert res_a['profile'] and not res_a['profile']['learned']
     assert res_a['profile']['kind'] == 'handheld-mat' and res_a['profile']['v'] == PROFILE_VERSION
     assert res_a['profile']['spec'] == SPEC_VERSION and res_a['profile']['pxPerMm'] == PX_PER_MM
@@ -223,16 +231,17 @@ def test_vision_acceptance():
     assert res_a['rectified'].startswith('data:image/jpeg;base64,')
     assert res_a['rectifiedSize'] == [1188, 840]
 
-    cal_b_jpg = photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=False, side='B'), rot_deg=-90, tilt_y=12)
-    res_ab = detect(decode_jpg(cal_b_jpg), mode='calibrate', profile=res_a['profile'], layout='single', handheld_mat=True)
+    res_ab = detect(decode_jpg(cal_b_jpg), mode='calibrate', profile=res_a['profile'], layout='dark', handheld_mat=True)
     assert res_ab['profile'] and res_ab['profile']['learned']
     assert len(res_ab['profile'].get('glyphs') or {}) == 5  # side-A glyphs preserved
 
-    # Double-row calibration in one shot (used for all subsequent cross-format scans without recalibration!)
-    cal_dbl_jpg = photograph_sheet(build_calibration_sheet('Newcoins-Scan-Mat-A4-Wide.pdf', 'a4_wide', double=True), rot_deg=180, tilt_x=-10)
-    res_dbl = detect(decode_jpg(cal_dbl_jpg), mode='calibrate', layout='double', handheld_mat=True)
-    prof = res_dbl['profile']
-    assert prof and prof['learned'] and len(prof.get('glyphs') or {}) == 5
+    # Also verify calibrating dark first, then light preserves both sides and captures glyphs
+    res_b_first = detect(decode_jpg(cal_b_jpg), mode='calibrate', layout='dark', handheld_mat=True)
+    assert res_b_first['profile'] and res_b_first['profile']['learned']
+    res_ba = detect(decode_jpg(cal_a_jpg), mode='calibrate', profile=res_b_first['profile'], layout='light', handheld_mat=True)
+    assert res_ba['profile'] and res_ba['profile']['learned'] and len(res_ba['profile'].get('glyphs') or {}) == 5
+
+    prof = res_ab['profile']
 
     # 2. Same visible coin set (values 1, 2, 5, 10, 20, 5B, 10B -> total 53 NK) across:
     #    A4 Wide, A3 Wide, and A3 on 2xA4 with different angles, distances, orientations, EXIF!
@@ -429,10 +438,10 @@ def test_vision_acceptance():
     expect_fail(decode_jpg(photograph_sheet(bad_overlap, out_size=(2200, 1650), scale=0.82)), ['геометр', 'стык'], 'overlapped 2xA4 seam')
 
     print('All refusal cases OK (hidden, duplicate, mixed, old 0-7, blur, motion, mirror, tilt, bad 2xA4)')
-    return cal_dbl_jpg, photograph_sheet(a3_2xa4, out_size=(2000, 1500), scale=0.80, rot_deg=15, tilt_x=10), photograph_sheet(hid, out_size=(2000, 1500), scale=0.80)
+    return cal_a_jpg, cal_b_jpg, photograph_sheet(a3_2xa4, out_size=(2000, 1500), scale=0.80, rot_deg=15, tilt_x=10), photograph_sheet(hid, out_size=(2000, 1500), scale=0.80)
 
 
-def test_browser_and_https_flow(cal_jpg, scan_jpg, bad_jpg):
+def test_browser_and_https_flow(cal_light_jpg, cal_dark_jpg, scan_jpg, bad_jpg):
     """Test local desktop counting (no Google), profile isolation, PDF downloads, and HTTPS operator Google Sheets write."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
@@ -459,10 +468,12 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
         (folder / 'server.js').write_text(script, encoding='utf8')
         prepare('127.0.0.1', folder / 'tls')
 
-        cal_path = folder / 'cal_a4.jpg'
+        cal_light_path = folder / 'cal_a4_light.jpg'
+        cal_dark_path = folder / 'cal_a4_dark.jpg'
         scan_path = folder / 'scan_a3_2xa4.jpg'
         bad_path = folder / 'bad_hidden.jpg'
-        cal_path.write_bytes(cal_jpg)
+        cal_light_path.write_bytes(cal_light_jpg)
+        cal_dark_path.write_bytes(cal_dark_jpg)
         scan_path.write_bytes(scan_jpg)
         bad_path.write_bytes(bad_jpg)
 
@@ -528,13 +539,20 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
                 expect(dp.locator('.tplDownload')).to_have_count(3)
                 dp.click('#close')
 
-                # Calibrate 2 rows via handheldCamera
-                dp.select_option('#layout', 'double')
-                dp.set_input_files('#handheldCamera', str(cal_path))
-                expect(dp.locator('#actions .primary')).to_have_text('Сохранить оба ряда')
+                # Calibrate light side, then dark side via handheldCamera
+                dp.select_option('#layout', 'light')
+                dp.set_input_files('#handheldCamera', str(cal_light_path))
+                expect(dp.locator('#actions .primary')).to_have_text('Сохранить ряд')
                 assert dp.evaluate('canvas.width === 1188 && canvas.height === 840')
                 dp.click('#actions .primary')
                 expect(dp.locator('#actions .primary')).to_have_text('Снять и распознать')
+                dp.select_option('#layout', 'dark')
+                dp.click('#calibrate')
+                dp.set_input_files('#handheldCamera', str(cal_dark_path))
+                expect(dp.locator('#actions .primary')).to_have_text('Сохранить ряд')
+                dp.click('#actions .primary')
+                expect(dp.locator('#actions .primary')).to_have_text('Снять и распознать')
+                assert dp.evaluate('profile.learned === true')
 
                 # Verify old fixed camera profile was NOT overwritten
                 assert dp.evaluate("JSON.parse(localStorage.getItem('newcoins-v1:profile:cam:fixed')).sizes[0] === 100")
@@ -613,9 +631,14 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
                 # Switch to Handheld Mat mode, verify no video stream, no horizontal scroll
                 mp.click('#handheldMode')
                 assert mp.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                mp.select_option('#layout', 'double')
-                mp.set_input_files('#handheldCamera', str(cal_path))
-                expect(mp.locator('#actions .primary')).to_have_text('Сохранить оба ряда')
+                mp.select_option('#layout', 'light')
+                mp.set_input_files('#handheldCamera', str(cal_light_path))
+                expect(mp.locator('#actions .primary')).to_have_text('Сохранить ряд')
+                mp.click('#actions .primary')
+                mp.select_option('#layout', 'dark')
+                mp.click('#calibrate')
+                mp.set_input_files('#handheldCamera', str(cal_dark_path))
+                expect(mp.locator('#actions .primary')).to_have_text('Сохранить ряд')
                 mp.click('#actions .primary')
                 expect(mp.locator('#actions .primary')).to_have_text('Снять и распознать')
 
@@ -660,6 +683,6 @@ ledger=Ledger(dict(event='handheld-test',houses=[19,20,22],third_column='Z'),del
 
 if __name__ == '__main__':
     test_pdf_templates()
-    cal_jpg, scan_jpg, bad_jpg = test_vision_acceptance()
-    test_browser_and_https_flow(cal_jpg, scan_jpg, bad_jpg)
+    cal_light_jpg, cal_dark_jpg, scan_jpg, bad_jpg = test_vision_acceptance()
+    test_browser_and_https_flow(cal_light_jpg, cal_dark_jpg, scan_jpg, bad_jpg)
     print('HANDHELD MAT ACCEPTANCE SUITE OK')

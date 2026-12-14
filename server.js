@@ -179,7 +179,7 @@ function validArea(zone){
 }
 function operatorOptions(header){
   const {mode,profile,zone,markers,layout,handheld_mat}=JSON.parse(header);
-  if(layout!==undefined&&(mode!=='calibrate'||!['single','double'].includes(layout)))throw RangeError();
+  if(layout!==undefined&&(mode!=='calibrate'||!['light','dark','single','double'].includes(layout)))throw RangeError();
   if(!['scan','empty','calibrate'].includes(mode)||typeof markers!=='boolean')throw RangeError();
   const vector=(a,n,lo,hi)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
   const validGlyphs=g=>g===undefined||g===null||(typeof g==='object'&&!Array.isArray(g)&&
@@ -346,9 +346,9 @@ export function phones(net,call,show,clock=Date.now,tls=null,shift=null){
       const opts={mode:req.url.slice(1)};
       if(req.url==='/row'){
         s.pending=null;
-        opts.layout=req.headers['x-layout']||'single';
-        if(!['single','double'].includes(opts.layout))return reject(res,400);
-        if(opts.layout==='single'&&s.profile)Object.assign(opts,s.profile)
+        opts.layout=req.headers['x-layout']||'light';
+        if(!['light','dark','single','double'].includes(opts.layout))return reject(res,400);
+        if(opts.layout!=='double'&&s.profile)Object.assign(opts,s.profile)
       }
       if(req.url==='/count')Object.assign(opts,s.profile);
       if(req.url==='/count'){
